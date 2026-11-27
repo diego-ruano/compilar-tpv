@@ -145,7 +145,10 @@ export async function leerPaginaDeCambios(
 				args: [since, limit, BYTES_POR_CAMBIO, maxBytes],
 			},
 			{ sql: "SELECT COALESCE(MAX(Seq), 0) AS seq FROM Sync_Changes;", args: [] },
-			{ sql: "SELECT MIN(Seq) AS primero FROM Sync_Changes;", args: [] },
+			// El cambio vacío que abre el log tras darle base a la nube (`nube_devuelta`) no cuenta: con
+			// `--modo main` lo de debajo no se ha purgado (la Main lo tiene y sigue), y en una base vacía o
+			// restaurada es el primero del log. Con `--modo nube` lo purgado lo dice la marca.
+			{ sql: "SELECT MIN(Seq) AS primero FROM Sync_Changes WHERE Command_Name <> 'nube_devuelta';", args: [] },
 			{
 				sql: "SELECT Last_Seq AS purgado FROM Sync_Main_Checkpoints WHERE Device_Id = ?1;",
 				args: [PURGADO_HASTA],
