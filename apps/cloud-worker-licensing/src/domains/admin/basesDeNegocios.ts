@@ -565,6 +565,34 @@ basesDeNegociosRoutes.post("/subida/reabrir", cuerpo(reabrirSchema), async (c) =
 	return c.json({ ok: true, tenantId, antes: r.antes });
 });
 
+const vaciarSchema = z.object({ tenantId: zNegocio, motivo: zMotivo });
+
+/**
+ * Vacía el objeto de un negocio nacido (`borrarTodo`) para darle después una base con `base-vacia`.
+ * Es la salida de una base que no se puede poner al día (`migration_altered`: su 0001 es anterior a
+ * un cambio de la 0001) y a la que la vuelta a un instante no llega (el objeto no existía antes de
+ * tener esa base). Lo que hubiera en la nube se pierde: sólo con una Main que lo tenga todo, y
+ * después `base-vacia --modo main`. Antes de borrar se reserva el log por encima de lo numerado,
+ * como en las demás, para que la base nueva no repita números que la Main ya vio.
+ */
+basesDeNegociosRoutes.post("/vaciar", cuerpo(vaciarSchema), async (c) => {
+	const env = c.env;
+	const { tenantId, motivo } = c.req.valid("json");
+	if (!(await negocioNacido(getDb(env), tenantId))) return c.json(sinNacer(tenantId), 409);
+
+	const hub = hubDe(env, tenantId);
+	const estado = await hub.estadoDeLaBase(tenantId);
+	if (!estado.ok) return c.json({ ok: false, error: estado.error }, estado.status as 409);
+	const seqAntes = Math.max(estado.seq, await seqConocido(env, tenantId));
+	await reservarLog(env, { tenantId, operacion: "base_vacia", seqAntes });
+	await hub.borrarTodo();
+
+	const resultado = { tenantId, seqAntes };
+	await auditAdmin(getDb(env), "negocio_vaciado", null, { ...resultado, motivo });
+	await rastro(env, "negocio_vaciado", resultado);
+	return c.json({ ok: true, ...resultado });
+});
+
 /** Una base nueva y vacía, a un objeto vacío de un negocio nacido (`MotorTenantHub.crearBaseVacia`). */
 basesDeNegociosRoutes.post("/base-vacia", cuerpo(baseSchema), async (c) => {
 	const env = c.env;

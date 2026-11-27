@@ -608,6 +608,15 @@ async function negocioBaseVacia(args) {
 	trasDarBase(r);
 }
 
+/** Vacía el objeto de un negocio cuya base no se puede poner al día (después, base-vacia --modo main). */
+async function negocioVaciar(args) {
+	const tenantId = negocioDe(args);
+	const r = await api("POST", "/v1/admin/negocios/vaciar", { tenantId, motivo: motivoDe(args) });
+	console.log(`
+  ✔ ${tenantId}: objeto vacío (log reservado por encima de ${r.seqAntes}). Ahora: pnpm negocio:base-vacia -- --tenant ${tenantId} --modo main --motivo "…"
+`);
+}
+
 /** DO-SUBIDA · Reabre la subida completa de la Main (agotada, caducada o huérfana). */
 async function negocioSubida(args) {
 	const tenantId = negocioDe(args);
@@ -1025,6 +1034,7 @@ const comandos = {
 	"negocio-instante": negocioInstante,
 	"negocio-restaurar-copia": negocioRestaurarCopia,
 	"negocio-base-vacia": negocioBaseVacia,
+	"negocio-vaciar": negocioVaciar,
 	"negocio-subida": negocioSubida,
 	"central-estado": centralEstado,
 	"central-copias": centralCopias,
@@ -1074,6 +1084,7 @@ if (!comandos[cmd]) {
     instante  --tenant <tenantId> --reiniciar <deshacer> --motivo "…"   (aplica la vuelta preparada y sin aplicar)
     restaurar-copia --tenant <tenantId> [--dia AAAA-MM-DD] --modo nube|main --motivo "…"   (a un objeto vacío)
     base-vacia      --tenant <tenantId> --modo nube|main --motivo "…"                      (a un objeto vacío)
+    vaciar          --tenant <tenantId> --motivo "…"   (borra la base de la nube; sólo si la Main lo tiene todo)
     subida          --tenant <tenantId> --reabrir --motivo "…"   (reabre la subida completa de la Main)
 
   La base central (pnpm central:<comando>; lo que la cambia pide --si):
