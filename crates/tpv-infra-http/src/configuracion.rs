@@ -15,9 +15,14 @@ use crate::CloudClient;
 /// CFG-INC-02: los datos del negocio de una respuesta del worker, con la zona horaria del esquema si
 /// no la trae. Un worker desplegado antes de que existiera no la devuelve, y sin ella la Handy no
 /// leía ningún dato del negocio: la pantalla enseñaba los valores por defecto como si fueran los
-/// guardados. Es el único campo así: es de sólo lectura (lo pone la Main) y su valor por defecto es
-/// el que tendría una base en la que la Main todavía no lo ha escrito. Los que se editan no se
-/// rellenan: un valor inventado en el formulario acabaría guardado encima del bueno.
+/// guardados. Es de sólo lectura (lo pone la Main) y su valor por defecto es el que tendría una
+/// base en la que la Main todavía no lo ha escrito. Los que se editan no se rellenan: un valor
+/// inventado en el formulario acabaría guardado encima del bueno.
+///
+/// SEC-SESION: las horas del enlace de la Handy (0007) se rellenan igual, aunque se editan, porque
+/// lo que se rellena es lo que vale de verdad: un worker que no las devuelve no tiene la columna,
+/// así que ni puede guardar otras ni la nube da otro enlace que el de 8 horas. Y sólo se editan en
+/// la Main, contra su base.
 ///
 /// Va aquí y no como `#[serde(default)]` en el DTO porque eso lo haría opcional en los tipos de la
 /// pantalla, que siempre lo reciben.
@@ -25,6 +30,8 @@ fn negocio_de_la_respuesta(mut v: JsonValue) -> AppResult<BusinessSettings> {
     if let Some(o) = v.as_object_mut() {
         o.entry("zona_horaria")
             .or_insert_with(|| JsonValue::from(tpv_domain::reservas_web::ZONA_POR_DEFECTO));
+        o.entry("horas_enlace_handy")
+            .or_insert_with(|| JsonValue::from(tpv_domain::configuracion::HORAS_ENLACE_POR_DEFECTO));
     }
     leer_campo("bad_business_settings", &v)
 }
@@ -104,6 +111,16 @@ mod tests_negocio_sin_zona {
         let mut v = respuesta();
         v["zona_horaria"] = json!("Atlantic/Canary");
         assert_eq!(negocio_de_la_respuesta(v).unwrap().zona_horaria, "Atlantic/Canary");
+    }
+
+    /// SEC-SESION: un worker anterior a la 0007 no devuelve las horas del enlace: son las 8 de
+    /// siempre. Uno que las devuelve manda.
+    #[test]
+    fn sin_las_horas_del_enlace_son_las_de_siempre() {
+        assert_eq!(negocio_de_la_respuesta(respuesta()).unwrap().horas_enlace_handy, 8);
+        let mut v = respuesta();
+        v["horas_enlace_handy"] = json!(12);
+        assert_eq!(negocio_de_la_respuesta(v).unwrap().horas_enlace_handy, 12);
     }
 
     /// Un campo que se edita no se inventa: si falta, no se lee.

@@ -10,6 +10,10 @@ import { zIva } from "../../lib/iva";
 import { esImagenGuardable, MSG_IMAGEN_NO_VALIDA } from "../images/rutaDeImagen";
 
 const MSG_NO_VINO = "«No vino» se marca entre 0 (nunca) y 24 horas después de la hora de la reserva";
+// SEC-SESION: mismo texto y rango que `horas_enlace_validas` en la Main (`tpv-domain/src/configuracion.rs`)
+// y que el CHECK de la 0007.
+const MSG_HORAS_ENLACE = "Las horas del enlace van de 1 a 720.";
+const zHorasEnlace = z.number().int(MSG_HORAS_ENLACE).min(1, MSG_HORAS_ENLACE).max(720, MSG_HORAS_ENLACE);
 
 // RI-87: la Handy valida las mismas claves y tipos que el IPC de la Main.
 // Ausente conserva; null sólo borra el logo. strict impide ignorar una clave mal escrita.
@@ -25,6 +29,7 @@ const negocio = z.object({
     reserva_solape: z.string().optional(),
     // Mismo texto y rango que `no_vino_valido` en la Main (`tpv-domain/src/reservas.rs`).
     reserva_no_vino_min: z.number().int(MSG_NO_VINO).min(0, MSG_NO_VINO).max(24 * 60, MSG_NO_VINO).optional(),
+    horas_enlace_handy: zHorasEnlace.optional(),
 }).strict();
 const ticket = z.object({
     show_logo: z.boolean().optional(), show_business_name: z.boolean().optional(),

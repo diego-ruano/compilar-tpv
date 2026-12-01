@@ -3,16 +3,20 @@
 Hay **un solo esquema** para la base local de la Main (`data.db`, rusqlite) y para la base de cada negocio
 en la nube, que vive en el SQLite de su `TenantHub`: los ficheros `.sql` de
 `packages/database/migrations/`, aplicados en orden.
-Hoy son seis: `0001_inicial.sql`, con el esquema completo, `0002_negocio.sql`, el sello de la base
+Hoy son siete: `0001_inicial.sql`, con el esquema completo, `0002_negocio.sql`, el sello de la base
 (AUD-06, [recuperacion.md](recuperacion.md#una-base-sólo-se-usa-con-la-licencia-de-su-negocio)),
 `0003_ingredientes.sql`, los ingredientes ([abajo](#los-ingredientes-0003)),
 `0004_producto_sin_categoria.sql`, que deja a un producto sin categoría
 ([abajo](#borrar-una-categoría-de-productos-0004)), `0005_subida_completa.sql`, el estado local de
 la subida completa de la Main a una nube devuelta (`_Sync_Subida*`, DO-SUBIDA,
 [sincronizacion.md](sincronizacion.md#la-subida-completa-tras-una-nube-devuelta-do-subida)): tablas del
-equipo, escritas por `raw()`, que en la nube existen vacías; y `0006_facturas_pdf.sql`, el estado
+equipo, escritas por `raw()`, que en la nube existen vacías; `0006_facturas_pdf.sql`, el estado
 local del PDF de cada factura completa (`_Facturas_Pdf`, [abajo](#el-andamiaje-local-16-de-0001-y-0002))
-y el índice con el que se buscan.
+y el índice con el que se buscan; y `0007_sesion_y_autoria.sql`, las horas que dura el enlace para
+trabajar de una Handy (`Business_Settings.Horas_Enlace_Handy`, de 1 a 720, 8 por defecto) y quién
+abrió cada comanda, añadió cada línea y finalizó cada tarea (`Comandas.Abierta_Por`,
+`Detalle_Comanda.Anadida_Por`, `Tarea_Asignaciones.Finalizada_Por`: el ID de usuario, con su FK a
+`Usuarios` `ON DELETE SET NULL`).
 (La base central del worker es otra base, con sus propias migraciones: [abajo](#la-base-central).)
 
 | Pieza | Archivo | Rol |

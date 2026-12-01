@@ -45,6 +45,12 @@ pub struct BusinessSettings {
     /// job `zona_horaria` de la Main con la de su reloj. Con ella cada pantalla sabe qué día es «hoy»
     /// en el negocio aunque el dispositivo tenga otra zona (INC-01).
     pub zona_horaria: String,
+
+    /// SEC-SESION: las horas que una Handy puede trabajar desde que se vincula (de 1 a 720; 8 por
+    /// defecto). La Main las manda a la nube al crear el código de vinculación: cambiarlas no toca
+    /// lo ya vinculado. La respuesta de un worker de antes no la trae: la rellena el adaptador HTTP
+    /// (`negocio_de_la_respuesta`), no un `serde(default)`, que la haría opcional en la pantalla.
+    pub horas_enlace_handy: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -158,6 +164,11 @@ pub struct BusinessSettingsPatch {
     #[serde(default, skip_serializing_if = "CampoPatch::ausente")]
     #[specta(optional)]
     pub reserva_no_vino_min: CampoPatch<i64>,
+    /// SEC-SESION: las horas del enlace de una Handy. Como todo el parche, lo cambia el
+    /// administrador (`config_patch_business_settings`).
+    #[serde(default, skip_serializing_if = "CampoPatch::ausente")]
+    #[specta(optional)]
+    pub horas_enlace_handy: CampoPatch<i64>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]

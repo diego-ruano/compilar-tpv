@@ -150,6 +150,10 @@ export function patchBusiness(patch: Record<string, unknown>): BuiltCommand {
 	if (patch.reserva_no_vino_min != null) {
 		add("Reserva_No_Vino_Min", Number(patch.reserva_no_vino_min));
 	}
+	// SEC-SESION: las horas del enlace de una Handy, ya validadas por el schema (de 1 a 720).
+	if (patch.horas_enlace_handy != null) {
+		add("Horas_Enlace_Handy", Number(patch.horas_enlace_handy));
+	}
 
 	// FISCAL-01. Los datos fiscales (`Razon_Social`, `Descripcion_Op`, `Limite_Simplif`) NO se
 	// escriben desde aquí, y esto es la decisión, no un olvido: quien emite los registros es la Main

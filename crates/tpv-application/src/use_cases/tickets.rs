@@ -189,6 +189,7 @@ mod tests {
             reserva_solape: "avisar".into(),
             reserva_no_vino_min: 0,
             zona_horaria: "Europe/Madrid".into(),
+            horas_enlace_handy: 8,
         }
     }
 

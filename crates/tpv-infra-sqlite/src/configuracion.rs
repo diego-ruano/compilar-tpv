@@ -135,7 +135,7 @@ impl ConfiguracionRepository for SqliteConfiguracionRepository {
         let conn = &g;
         let mut rows = conn
             .query(
-                "SELECT Business_Name, Logo_DataUrl, Direccion, Telefono, CIF, Mensaje_Footer, IVA_Percent, Umbral_Descuadre, Razon_Social, Descripcion_Op, Limite_Simplif, Verifactu_Entorno, Reserva_Duracion_Min, Reserva_Solape, Reserva_No_Vino_Min, Zona_Horaria FROM Business_Settings WHERE ID=1 LIMIT 1;",
+                "SELECT Business_Name, Logo_DataUrl, Direccion, Telefono, CIF, Mensaje_Footer, IVA_Percent, Umbral_Descuadre, Razon_Social, Descripcion_Op, Limite_Simplif, Verifactu_Entorno, Reserva_Duracion_Min, Reserva_Solape, Reserva_No_Vino_Min, Zona_Horaria, Horas_Enlace_Handy FROM Business_Settings WHERE ID=1 LIMIT 1;",
                 (),
             )
             .await
@@ -180,6 +180,10 @@ impl ConfiguracionRepository for SqliteConfiguracionRepository {
                 .map(|z| z.trim().to_string())
                 .filter(|z| !z.is_empty())
                 .unwrap_or_else(|| tpv_domain::reservas_web::ZONA_POR_DEFECTO.to_string()),
+            // SEC-SESION: como «No vino», fuera de rango no se lee (el CHECK no lo deja entrar).
+            horas_enlace_handy: v_i64(g(16)?)
+                .and_then(|h| tpv_domain::configuracion::horas_enlace_validas(h).ok())
+                .unwrap_or(tpv_domain::configuracion::HORAS_ENLACE_POR_DEFECTO),
         })
     }
 
@@ -354,6 +358,16 @@ impl ConfiguracionRepository for SqliteConfiguracionRepository {
                 // Como la duración: un valor fuera de rango se dice, no se guarda.
                 tpv_domain::reservas::no_vino_valido(v).map_err(AppError::validation)?;
                 sets.push("Reserva_No_Vino_Min = ?");
+                args.push(Value::Integer(v));
+            }
+        }
+
+        // ── El enlace de la Handy (SEC-SESION) ──────────────────────────────────────────────────
+        if patch_has(patch, "horas_enlace_handy") {
+            if let Some(v) = patch_i64(patch, "horas_enlace_handy") {
+                // Lo valida el caso de uso; aquí también, como «No vino», para no llegar al CHECK.
+                tpv_domain::configuracion::horas_enlace_validas(v).map_err(AppError::validation)?;
+                sets.push("Horas_Enlace_Handy = ?");
                 args.push(Value::Integer(v));
             }
         }
@@ -567,6 +581,31 @@ mod tests_lecturas_no_escriben {
             "un guardado son sus sentencias, ni más ni menos"
         );
         assert_eq!(repo.get_business().await.unwrap().business_name, "Bar Nuevo");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// SEC-SESION: las horas del enlace de la Handy nacen a 8, se guardan por el outbox como el
+    /// resto del parche, y fuera de 1..=720 se rechazan sin escribir nada.
+    #[tokio::test]
+    async fn las_horas_del_enlace_se_leen_y_se_guardan() {
+        let (db, dir) = abrir_db().await;
+        let repo = SqliteConfiguracionRepository::new(db.clone());
+        assert_eq!(repo.get_business().await.unwrap().horas_enlace_handy, 8);
+
+        repo.patch_business(&serde_json::json!({ "horas_enlace_handy": 12 })).await.unwrap();
+        assert_eq!(repo.get_business().await.unwrap().horas_enlace_handy, 12);
+        assert_eq!(ops_en_outbox(&db).await, 1);
+
+        for horas in [0, 721] {
+            let error = repo
+                .patch_business(&serde_json::json!({ "horas_enlace_handy": horas }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), tpv_domain::configuracion::MSG_HORAS_ENLACE, "{horas}");
+        }
+        assert_eq!(repo.get_business().await.unwrap().horas_enlace_handy, 12);
+        assert_eq!(ops_en_outbox(&db).await, 1, "un rechazo no deja nada para replicar");
 
         let _ = std::fs::remove_dir_all(dir);
     }

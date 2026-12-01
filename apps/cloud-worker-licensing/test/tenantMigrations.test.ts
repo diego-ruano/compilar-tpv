@@ -63,10 +63,48 @@ describe("migraciones del tenant", () => {
 			// AUD-06: el sello de la base (0002) existe también en la nube, vacío: es de cada equipo, y el
 			// volcado de recuperación descarta lo que empieza por `_`.
 			expect(sql.exec("SELECT COUNT(*) AS n FROM _Negocio").toArray()[0].n).toBe(0);
-			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(6);
+			// SEC-SESION: el enlace de una Handy nace a 8 horas (0007).
+			expect(sql.exec("SELECT Horas_Enlace_Handy AS h FROM Business_Settings WHERE ID = 1;").toArray()[0].h).toBe(8);
+			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(7);
 			// Volver a ejecutar el runner conserva el esquema y no duplica sus registros.
 			await migrarBaseLocal(hub.state.storage);
-			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(6);
+			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(7);
+		});
+	});
+
+	// SEC-SESION / RI-28-AUD: el SQLite del DO acepta lo que añade la 0007 con `ALTER TABLE … ADD
+	// COLUMN` (una FK con `ON DELETE SET NULL` y un CHECK), y los dos se cumplen, como en la Main
+	// (`migrations.rs::la_0007_pone_sus_fk_y_su_check`).
+	it("la 0007 deja las columnas de autoría con su FK a Usuarios y las horas del enlace con su CHECK", async () => {
+		await enElHub("migracion-0007", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			await migrarBaseLocal(hub.state.storage);
+
+			for (const [tabla, columna] of [["Comandas", "Abierta_Por"], ["Detalle_Comanda", "Anadida_Por"], ["Tarea_Asignaciones", "Finalizada_Por"]]) {
+				const fk = sql
+					.exec(`SELECT "table" AS t, "to" AS a, on_delete AS d FROM pragma_foreign_key_list('${tabla}') WHERE "from" = ?`, columna)
+					.toArray();
+				expect(fk, `${tabla}.${columna}`).toEqual([{ t: "Usuarios", a: "ID_Usuario", d: "SET NULL" }]);
+			}
+
+			for (const horas of [0, 721]) {
+				expect(() => sql.exec("UPDATE Business_Settings SET Horas_Enlace_Handy = ? WHERE ID = 1;", horas)).toThrow(/CHECK/);
+			}
+			sql.exec("UPDATE Business_Settings SET Horas_Enlace_Handy = 720 WHERE ID = 1;");
+			expect(sql.exec("SELECT Horas_Enlace_Handy AS h FROM Business_Settings WHERE ID = 1;").toArray()[0].h).toBe(720);
+
+			// Borrar al usuario deja la autoría en NULL sin tocar la comanda (el runner deja las FK
+			// encendidas).
+			sql.exec(
+				"INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('u-borrar', '00000000-0000-7000-8000-000000000002', 'ana@bar', 'x', 'Ana');",
+			);
+			sql.exec("INSERT INTO Comandas (ID_Comanda, Fecha_Hora_Apertura, Canal, Abierta_Por) VALUES ('c-autor', '2030-01-01', 'BARRA', 'u-borrar');");
+			sql.exec("DELETE FROM Usuarios WHERE ID_Usuario = 'u-borrar';");
+			expect(sql.exec("SELECT Abierta_Por AS a FROM Comandas WHERE ID_Comanda = 'c-autor';").toArray()).toEqual([{ a: null }]);
+			// Un autor que no existe no entra.
+			expect(() =>
+				sql.exec("INSERT INTO Comandas (ID_Comanda, Fecha_Hora_Apertura, Canal, Abierta_Por) VALUES ('c-nadie', '2030-01-01', 'BARRA', 'u-nadie');"),
+			).toThrow(/FOREIGN KEY/);
 		});
 	});
     it("RI-48 impone los valores de dominio en el SQL de la nube", async () => {

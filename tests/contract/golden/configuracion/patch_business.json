@@ -4,6 +4,7 @@
       "Business_Name": "Mi Bar",
       "CIF": "B12345678",
       "Direccion": "Calle Mayor 1",
+      "Horas_Enlace_Handy": 24,
       "IVA_Percent": 21.0,
       "Mensaje_Footer": "Gracias por su visita",
       "Telefono": "600100200",

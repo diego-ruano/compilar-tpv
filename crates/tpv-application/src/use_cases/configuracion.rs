@@ -5,7 +5,7 @@ use serde_json::Value as JsonValue;
 
 use tpv_contracts::configuracion::{BusinessSettings, ContactSettings, TicketSettings};
 
-use tpv_domain::configuracion::validate_iva_percent;
+use tpv_domain::configuracion::{horas_enlace_validas, validate_iva_percent, MSG_HORAS_ENLACE};
 
 use crate::error::{AppError, AppResult};
 use crate::ports::configuracion::ConfiguracionRepository;
@@ -38,6 +38,12 @@ pub async fn patch_business(
     // lo pinta cada equipo, también en la pantalla de entrada. Lo mismo que el worker.
     if let Some(serde_json::Value::String(logo)) = patch.get("logo_data_url") {
         tpv_domain::imagenes::validar_ruta_imagen(Some(logo.clone())).map_err(AppError::validation)?;
+    }
+    // SEC-SESION: las horas del enlace de una Handy, de 1 a 720 (el CHECK del esquema), con la
+    // misma frase que el worker (`validacion_casos.json`).
+    if let Some(horas) = patch.get("horas_enlace_handy").filter(|v| !v.is_null()) {
+        let horas = horas.as_i64().ok_or_else(|| AppError::validation(MSG_HORAS_ENLACE))?;
+        horas_enlace_validas(horas).map_err(AppError::validation)?;
     }
     repo.patch_business(&patch).await?;
     Ok("OK".to_string())
@@ -138,6 +144,18 @@ mod tests {
         for logo in ["data:image/png;base64,AAAA", "https://example.invalid/x.png", "data.db"] {
             let patch = serde_json::json!({"logo_data_url": logo});
             assert!(matches!(patch_business(&RepoQueNoDebeLlamarse, patch).await, Err(AppError::Validation(_))), "{logo}");
+        }
+    }
+
+    // SEC-SESION: unas horas del enlace fuera de 1..=720 no se guardan, y se dice por qué.
+    #[tokio::test]
+    async fn patch_business_rechaza_horas_del_enlace_fuera_de_rango() {
+        for horas in [serde_json::json!(0), serde_json::json!(721), serde_json::json!(7.5), serde_json::json!("8")] {
+            let patch = serde_json::json!({"horas_enlace_handy": horas});
+            match patch_business(&RepoQueNoDebeLlamarse, patch).await {
+                Err(AppError::Validation(m)) => assert_eq!(m, MSG_HORAS_ENLACE, "{horas}"),
+                otro => panic!("{horas}: {otro:?}"),
+            }
         }
     }
 

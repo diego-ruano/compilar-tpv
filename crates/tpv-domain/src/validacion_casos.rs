@@ -122,14 +122,26 @@ fn no_vino_opcional(e: &Value) -> Result<Option<i64>, String> {
     }
 }
 
+/// SEC-SESION: las horas del enlace de una Handy; ausente es «no se toca».
+fn horas_enlace_opcional(e: &Value) -> Result<Option<i64>, String> {
+    match e.get("horas_enlace_handy") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let h = v.as_i64().ok_or(crate::configuracion::MSG_HORAS_ENLACE)?;
+            crate::configuracion::horas_enlace_validas(h).map(Some)
+        }
+    }
+}
+
 fn negocio(e: &Value) -> Result<Value, String> {
     let iva = iva_opcional(e)?;
     let no_vino = no_vino_opcional(e)?;
+    let horas_enlace = horas_enlace_opcional(e)?;
     // AUD-31: el logo, como lo mira `patch_business`: un texto que no es una ruta de la app no entra.
     if let Some(logo) = e.get("logo_data_url").and_then(Value::as_str) {
         crate::imagenes::validar_ruta_imagen(Some(logo.to_string()))?;
     }
-    Ok(json!({ "iva_percent": iva, "reserva_no_vino_min": no_vino }))
+    Ok(json!({ "iva_percent": iva, "reserva_no_vino_min": no_vino, "horas_enlace_handy": horas_enlace }))
 }
 
 /// AUD-31 · Una categoría de productos (su imagen).

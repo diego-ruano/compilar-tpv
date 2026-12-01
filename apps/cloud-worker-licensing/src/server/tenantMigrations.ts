@@ -30,6 +30,7 @@ import m0003 from "../../../../packages/database/migrations/0003_ingredientes.sq
 import m0004 from "../../../../packages/database/migrations/0004_producto_sin_categoria.sql";
 import m0005 from "../../../../packages/database/migrations/0005_subida_completa.sql";
 import m0006 from "../../../../packages/database/migrations/0006_facturas_pdf.sql";
+import m0007 from "../../../../packages/database/migrations/0007_sesion_y_autoria.sql";
 
 export const MIGRATIONS: Migracion[] = [
 	{ name: "0001_inicial.sql", sql: m0001 },
@@ -38,6 +39,7 @@ export const MIGRATIONS: Migracion[] = [
 	{ name: "0004_producto_sin_categoria.sql", sql: m0004 },
 	{ name: "0005_subida_completa.sql", sql: m0005 },
 	{ name: "0006_facturas_pdf.sql", sql: m0006 },
+	{ name: "0007_sesion_y_autoria.sql", sql: m0007 },
 ];
 
 // RI-70: el esquema compartido incluye Encargado y Roles_Permisos.

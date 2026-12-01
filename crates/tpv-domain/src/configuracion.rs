@@ -25,6 +25,28 @@ pub fn validate_iva_percent(iva: f64) -> Result<(), String> {
     }
 }
 
+/* ── El enlace para trabajar de una Handy (SEC-SESION) ── */
+
+/// Las horas que una Handy puede trabajar desde que se vincula si el negocio no ha elegido otras
+/// (`Business_Settings.Horas_Enlace_Handy` nace con este valor).
+pub const HORAS_ENLACE_POR_DEFECTO: i64 = 8;
+
+/// El tope: un mes. Espeja el `CHECK` del esquema (0007).
+pub const HORAS_ENLACE_MAX: i64 = 720;
+
+/// Mismo texto en el worker (`configuracion.schemas.ts`), con sus casos en `validacion_casos.json`.
+pub const MSG_HORAS_ENLACE: &str = "Las horas del enlace van de 1 a 720.";
+
+/// SEC-SESION: las horas del enlace para trabajar de una Handy, de 1 a [`HORAS_ENLACE_MAX`]. Fuera
+/// de rango se rechaza, como el IVA: un enlace distinto del que se tecleó no lo ha decidido nadie.
+pub fn horas_enlace_validas(horas: i64) -> Result<i64, String> {
+    if (1..=HORAS_ENLACE_MAX).contains(&horas) {
+        Ok(horas)
+    } else {
+        Err(MSG_HORAS_ENLACE.into())
+    }
+}
+
 /* ── Parámetros de impresión del ticket (columnas del esquema Ticket_Settings) ── */
 
 /// DPI de la impresora térmica: sólo 203 o 300 (por defecto 203). Espeja el `CHECK` del esquema.

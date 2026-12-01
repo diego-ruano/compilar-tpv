@@ -54,6 +54,12 @@ function noVino(v: unknown): number {
 	return Number.isInteger(m) && m >= 0 && m <= 24 * 60 ? m : 0;
 }
 
+/** SEC-SESION: las horas del enlace de una Handy; fuera de 1 a 720, las 8 de siempre. Espejo de `get_business`. */
+function horasEnlace(v: unknown): number {
+	const h = Number(v);
+	return Number.isInteger(h) && h >= 1 && h <= 720 ? h : 8;
+}
+
 export async function getBusiness(db: Base): Promise<BusinessSettings> {
 	const rs = await db.execute(`
 		SELECT
@@ -72,7 +78,8 @@ export async function getBusiness(db: Base): Promise<BusinessSettings> {
 			Reserva_Duracion_Min AS reserva_duracion_min,
 			Reserva_Solape AS reserva_solape,
 			Reserva_No_Vino_Min AS reserva_no_vino_min,
-			Zona_Horaria AS zona_horaria
+			Zona_Horaria AS zona_horaria,
+			Horas_Enlace_Handy AS horas_enlace_handy
 		FROM Business_Settings
 		WHERE ID=1
 		LIMIT 1;
@@ -103,6 +110,8 @@ export async function getBusiness(db: Base): Promise<BusinessSettings> {
 		reserva_no_vino_min: noVino(r.reserva_no_vino_min),
 		// INC-01: espejo de `get_business` en la Main. Sólo se lee; la pone el job de la Main.
 		zona_horaria: recortar(String(r.zona_horaria ?? "")) || "Europe/Madrid",
+		// SEC-SESION: espejo de `get_business` en la Main.
+		horas_enlace_handy: horasEnlace(r.horas_enlace_handy),
 	};
 }
 

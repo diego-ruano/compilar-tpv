@@ -32,6 +32,8 @@ const DEFAULTS: BusinessSettings = {
     reserva_no_vino_min: 0,
     // La del esquema por defecto; la real la pone la Main con la de su reloj.
     zona_horaria: "Europe/Madrid",
+    // SEC-SESION: las horas del enlace de una Handy, las del esquema por defecto.
+    horas_enlace_handy: 8,
 };
 
 type BusinessSettingsState = BusinessSettings & {
