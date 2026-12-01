@@ -11,7 +11,7 @@ import { esImagenGuardable, MSG_IMAGEN_NO_VALIDA } from "../images/rutaDeImagen"
 
 const MSG_NO_VINO = "«No vino» se marca entre 0 (nunca) y 24 horas después de la hora de la reserva";
 // SEC-SESION: mismo texto y rango que `horas_enlace_validas` en la Main (`tpv-domain/src/configuracion.rs`)
-// y que el CHECK de la 0007. Lo usa también el código de vinculación (`/v1/pair/create`), que lleva las
+// y que el CHECK de la 0001. Lo usa también el código de vinculación (`/v1/pair/create`), que lleva las
 // horas del enlace de la Handy que se vincule con él.
 const MSG_HORAS_ENLACE = "Las horas del enlace van de 1 a 720.";
 export const zHorasEnlace = z.number().int(MSG_HORAS_ENLACE).min(1, MSG_HORAS_ENLACE).max(720, MSG_HORAS_ENLACE);

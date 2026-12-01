@@ -63,20 +63,20 @@ describe("migraciones del tenant", () => {
 			// AUD-06: el sello de la base (0002) existe también en la nube, vacío: es de cada equipo, y el
 			// volcado de recuperación descarta lo que empieza por `_`.
 			expect(sql.exec("SELECT COUNT(*) AS n FROM _Negocio").toArray()[0].n).toBe(0);
-			// SEC-SESION: el enlace de una Handy nace a 8 horas (0007).
+			// SEC-SESION: el enlace de una Handy nace a 8 horas.
 			expect(sql.exec("SELECT Horas_Enlace_Handy AS h FROM Business_Settings WHERE ID = 1;").toArray()[0].h).toBe(8);
-			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(7);
+			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(6);
 			// Volver a ejecutar el runner conserva el esquema y no duplica sus registros.
 			await migrarBaseLocal(hub.state.storage);
-			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(7);
+			expect(sql.exec("SELECT COUNT(*) AS n FROM _migrations").toArray()[0].n).toBe(6);
 		});
 	});
 
-	// SEC-SESION / RI-28-AUD: el SQLite del DO acepta lo que añade la 0007 con `ALTER TABLE … ADD
-	// COLUMN` (una FK con `ON DELETE SET NULL` y un CHECK), y los dos se cumplen, como en la Main
-	// (`migrations.rs::la_0007_pone_sus_fk_y_su_check`).
-	it("la 0007 deja las columnas de autoría con su FK a Usuarios y las horas del enlace con su CHECK", async () => {
-		await enElHub("migracion-0007", async (hub: any) => {
+	// SEC-SESION / RI-28-AUD: en el SQLite del DO las columnas de autoría tienen su FK a Usuarios con
+	// `ON DELETE SET NULL`, y las horas del enlace su CHECK, y los dos se cumplen, como en la Main
+	// (`migrations.rs::autoria_y_horas_del_enlace_con_su_fk_y_su_check`).
+	it("las columnas de autoría quedan con su FK a Usuarios y las horas del enlace con su CHECK", async () => {
+		await enElHub("autoria-y-enlace", async (hub: any) => {
 			const sql = hub.state.storage.sql;
 			await migrarBaseLocal(hub.state.storage);
 

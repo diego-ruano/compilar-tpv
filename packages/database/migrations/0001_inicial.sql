@@ -650,6 +650,13 @@ CREATE TABLE IF NOT EXISTS Comandas (
   Fecha_Hora_Cierre TEXT NULL,
   Total_Comanda INTEGER NOT NULL DEFAULT 0 CHECK (typeof(Total_Comanda) IN ('integer','null')),
   Estado TEXT NOT NULL DEFAULT 'Abierta',
+  -- RI-28-AUD: quien hizo cada cosa (aqui, en Detalle_Comanda.Anadida_Por y en
+  -- Tarea_Asignaciones.Finalizada_Por), como ID de USUARIO (la sesion siempre lo tiene; la ficha de
+  -- trabajador puede faltar), igual que Pagos.Anulado_Por y Cierres_Caja.Reabierto_Por. Lo pone quien
+  -- escribe, desde la sesion (en la Main la de Rust, en la nube la sesion personal), nunca desde lo
+  -- que manda el cliente. Abierta_Por: quien abrio la comanda. Solo en el INSERT: no cambia aunque
+  -- cambie el responsable (ID_Trabajador).
+  Abierta_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
   FOREIGN KEY (ID_Mesa) REFERENCES Mesas(ID_Mesa),
   FOREIGN KEY (ID_Reserva) REFERENCES Reservas(ID_Reserva),
   FOREIGN KEY (ID_Cliente) REFERENCES Clientes(ID_Cliente),
@@ -718,6 +725,9 @@ CREATE TABLE IF NOT EXISTS Detalle_Comanda (
   Estado_Cocina TEXT DEFAULT 'PENDIENTE',
   Fecha_Hora_Cocina DATETIME,
   ID_Usuario_Cocinero TEXT,
+  -- RI-28-AUD (ver Comandas.Abierta_Por): quien anadio la linea. Va en la propia linea y solo en su
+  -- INSERT: una linea puede pasar a otra comanda (la baja de un cobro la devuelve a la mesa) y la sigue.
+  Anadida_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
   FOREIGN KEY (ID_Comanda) REFERENCES Comandas(ID_Comanda),
   FOREIGN KEY (ID_Producto) REFERENCES Productos(ID_Producto) ON DELETE SET NULL
 );
@@ -936,6 +946,9 @@ CREATE TABLE IF NOT EXISTS Tarea_Asignaciones (
   Asignada_At DATETIME NOT NULL,
   Estado TEXT NOT NULL DEFAULT 'PENDIENTE',
   Finalizada_At DATETIME,
+  -- RI-28-AUD (ver Comandas.Abierta_Por): quien la marco finalizada, el propio asignado o quien
+  -- gestiona las tareas. Se escribe al pasar de PENDIENTE a finalizada y no se vuelve a tocar.
+  Finalizada_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
   PRIMARY KEY (ID_Tarea, ID_Trabajador),
   FOREIGN KEY (ID_Tarea) REFERENCES Tareas(ID_Tarea) ON DELETE CASCADE,
   FOREIGN KEY (ID_Trabajador) REFERENCES Trabajadores(ID_Trabajador) ON DELETE CASCADE
@@ -1382,6 +1395,12 @@ CREATE TABLE IF NOT EXISTS Business_Settings (
   -- cancele. Lo aplica el job reservas_no_vino de la Main; se cambia en Configuracion -> Reservas.
   Reserva_No_Vino_Min INTEGER NOT NULL DEFAULT 0
     CHECK (Reserva_No_Vino_Min >= 0 AND Reserva_No_Vino_Min <= 1440),
+  -- SEC-SESION: lo que dura el enlace para trabajar de una Handy, en horas desde que se vincula (8
+  -- por defecto, de 1 a 720). La Main lo manda a la nube al crear el codigo de vinculacion, y la nube
+  -- lo apunta en el dispositivo al darlo de alta: cambiarlo no alarga ni acorta lo ya vinculado. Se
+  -- cambia en Configuracion -> Vincular Handy, solo el administrador.
+  Horas_Enlace_Handy INTEGER NOT NULL DEFAULT 8
+    CHECK (Horas_Enlace_Handy BETWEEN 1 AND 720),
   CHECK (Verifactu_Entorno IN ('produccion','pruebas')),
   CHECK (Reserva_Solape IN ('avisar','prohibir')),
   CHECK (Reserva_Web_Activa IN (0, 1)),

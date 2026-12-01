@@ -500,16 +500,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SEC-SESION / RI-28-AUD: `0007_sesion_y_autoria.sql` añade con `ALTER TABLE … ADD COLUMN` las
-    /// horas del enlace de la Handy (con su CHECK, y el valor por defecto en la fila que ya había) y
-    /// la autoría de comandas, líneas y tareas con su FK a `Usuarios` `ON DELETE SET NULL`. Lo mismo
-    /// comprueba el worker en el SQLite del DO (`tenantMigrations.test.ts`).
+    /// SEC-SESION / RI-28-AUD: la 0001 tiene las horas del enlace de la Handy (con su CHECK, y el
+    /// valor por defecto en la fila que nace con ella) y la autoría de comandas, líneas y tareas con su
+    /// FK a `Usuarios` `ON DELETE SET NULL`. Lo mismo comprueba el worker en el SQLite del DO
+    /// (`tenantMigrations.test.ts`).
     #[test]
-    fn la_0007_pone_sus_fk_y_su_check() {
+    fn autoria_y_horas_del_enlace_con_su_fk_y_su_check() {
         let (conn, dir) = open_temp();
         run(&conn).unwrap();
 
-        // La fila de Business_Settings nace en la 0001, antes de la columna: toma el valor por defecto.
+        // La fila de Business_Settings la siembra la 0001: toma el valor por defecto.
         assert_eq!(scalar_i64(&conn, "SELECT Horas_Enlace_Handy FROM Business_Settings WHERE ID = 1;"), 8);
         for horas in [0, 721] {
             let error = conn
@@ -739,7 +739,7 @@ mod tests {
                 "Reserva_Duracion_Min", "Reserva_Web_Activa", "Reserva_Web_Dias_Min",
                 "Reserva_Web_Dias_Max", "Reserva_Web_Margen_Min", "Reserva_Web_Margen_Plazas",
                 "Reserva_No_Vino_Min",
-                // SEC-SESION (0007): las horas del enlace para trabajar de una Handy.
+                // SEC-SESION: las horas del enlace para trabajar de una Handy.
                 "Horas_Enlace_Handy",
             ],
         ),

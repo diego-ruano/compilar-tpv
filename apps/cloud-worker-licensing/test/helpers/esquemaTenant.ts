@@ -13,7 +13,6 @@ import m0003 from "../../../../packages/database/migrations/0003_ingredientes.sq
 import m0004 from "../../../../packages/database/migrations/0004_producto_sin_categoria.sql";
 import m0005 from "../../../../packages/database/migrations/0005_subida_completa.sql";
 import m0006 from "../../../../packages/database/migrations/0006_facturas_pdf.sql";
-import m0007 from "../../../../packages/database/migrations/0007_sesion_y_autoria.sql";
 
 /** Quita comentarios de bloque y de línea (el `exec` de SqlStorage no siempre los tolera). */
 function sinComentarios(sql: string): string {
@@ -23,7 +22,7 @@ function sinComentarios(sql: string): string {
 /** Aplica el esquema sobre `sql` (el `ctx.storage.sql` del DO), sentencia a sentencia. */
 export function crearEsquemaTenant(sql: any): void {
 	// SqlStorage admite varias sentencias y conserva los BEGIN/END de los triggers.
-	for (const mig of [m0001, m0002, m0003, m0004, m0005, m0006, m0007]) sql.exec(sinComentarios(mig));
+	for (const mig of [m0001, m0002, m0003, m0004, m0005, m0006]) sql.exec(sinComentarios(mig));
 }
 
 // RI-70: el esquema compartido incluye Encargado y Roles_Permisos.
