@@ -1,0 +1,220 @@
+{
+  "//": "SEC-SESION · Lo que se le dice a una Handy de un cambio replicado: el aviso que sale de las sentencias del cambio, en el JSON exacto de `CambioReplicado` (`tpv-contracts/src/sync.rs`), igual en la Main (`tpv_application::use_cases::avisos_nube::aviso`) y en el TenantHub, que se lo manda a cada Handy en lugar de las sentencias, que llevan datos del negocio. La lee `crates/tpv-application/src/use_cases/avisos_nube.rs`. Cada caso trae las sentencias ({sql, args}) y el aviso esperado. `tablas`: las que escribe el cambio, en minúsculas, sin repetir y en orden; null si alguna sentencia no se sabe clasificar, y entonces se relee todo. `comanda.ids`: las comandas que se leen de `ID_Comanda = ?N` o de la columna ID_Comanda de un INSERT (por su posición en los argumentos), sólo si el argumento es un texto con algo; sin repetir y en orden. `touchedComanda`: toca comandas, líneas o cobros. `uncertain`: alguna de esas sentencias no dice su comanda, y se releen todas. `touchedCatalog`: toca el catálogo o el stock. Una sentencia que no se sabe clasificar cuenta como todo eso a la vez. Un criterio nuevo es un caso nuevo aquí.",
+  "casos": [
+    {
+      "nombre": "un UPDATE de líneas con ID_Comanda=?N avisa de esa comanda",
+      "sentencias": [
+        { "sql": "UPDATE Detalle_Comanda SET Cantidad=?1 WHERE ID_Comanda=?2", "args": [2, "comanda-1"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": ["comanda-1"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un INSERT lee la comanda de su columna ID_Comanda",
+      "sentencias": [
+        { "sql": "INSERT INTO Comandas (ID_Comanda, ID_Mesa, Estado, Fecha_Hora_Apertura) VALUES (?1, ?2, ?3, ?4)", "args": ["c-7", "m-1", "Abierta", "2026-12-01 13:00:00"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": ["c-7"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un INSERT con las columnas en varias líneas también",
+      "sentencias": [
+        { "sql": "INSERT INTO Detalle_Comanda (\n  ID_Detalle,\n  ID_Comanda ,\n  ID_Producto\n) VALUES (?1, ?2, ?3)", "args": ["d-1", "c-2", "p-1"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": ["c-2"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un INSERT … SELECT lee la columna por su posición en los argumentos",
+      "sentencias": [
+        { "sql": "INSERT INTO Comandas (ID_Comanda, ID_Mesa, Num_Comensales, Estado) SELECT ?1, ?2, ?3, 'Abierta' WHERE NOT EXISTS (SELECT 1 FROM Comandas WHERE ID_Mesa = ?2 AND Estado = 'Abierta')", "args": ["c-8", "m-2", 2] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": ["c-8"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un INSERT … ON CONFLICT DO UPDATE identifica la comanda por su columna",
+      "sentencias": [
+        { "sql": "INSERT INTO Comandas (ID_Comanda, Estado) VALUES (?1, ?2) ON CONFLICT(ID_Comanda) DO UPDATE SET Estado = excluded.Estado", "args": ["c-9", "Abierta"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": ["c-9"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un cobro con INSERT OR IGNORE avisa de su comanda",
+      "sentencias": [
+        { "sql": "INSERT OR IGNORE INTO Pagos (ID_Pago, ID_Comanda, Importe_Total) VALUES (?1, ?2, ?3)", "args": ["pg-1", "c-3", 1250] }
+      ],
+      "aviso": { "tablas": ["pagos"], "comanda": { "ids": ["c-3"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un cobro que no dice su comanda la deja incierta",
+      "sentencias": [
+        { "sql": "UPDATE Pagos SET Estado = ?1 WHERE ID_Pago = ?2", "args": ["ANULADO", "pg-1"] }
+      ],
+      "aviso": { "tablas": ["pagos"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un cobro con su comanda en el WHERE avisa de ella",
+      "sentencias": [
+        { "sql": "UPDATE Pagos SET Estado = 'ANULADO' WHERE ID_Pago = ?1 AND ID_Comanda = ?2", "args": ["pg-1", "c-3"] }
+      ],
+      "aviso": { "tablas": ["pagos"], "comanda": { "ids": ["c-3"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "las líneas de un cobro no dicen su comanda: incierta",
+      "sentencias": [
+        { "sql": "INSERT INTO Pago_Detalles (ID_Pago, ID_Detalle) VALUES (?1, ?2)", "args": ["pg-1", "d-1"] }
+      ],
+      "aviso": { "tablas": ["pago_detalles"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un DELETE con ID_Comanda=?N avisa de esa comanda",
+      "sentencias": [
+        { "sql": "DELETE FROM Comandas WHERE ID_Comanda = ?1", "args": ["c-4"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": ["c-4"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "borrar por el id de la línea deja la comanda incierta",
+      "sentencias": [
+        { "sql": "DELETE FROM Detalle_Comanda WHERE ID_Detalle=?1", "args": ["d1"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "en minúsculas, con espacios delante y con otro número de argumento",
+      "sentencias": [
+        { "sql": "  \n delete from detalle_comanda where id_comanda = ?3 and ID_Detalle = ?1", "args": ["d-1", 0, "c-5"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": ["c-5"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "mover líneas de una comanda a otra avisa de las dos",
+      "sentencias": [
+        { "sql": "UPDATE Detalle_Comanda SET ID_Comanda = ?1 WHERE ID_Comanda = ?2 AND ID_Detalle IN (SELECT value FROM json_each(?3))", "args": ["c-destino", "c-origen", "[\"d-1\",\"d-2\"]"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": ["c-destino", "c-origen"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un id de comanda que no es un texto con algo no identifica nada",
+      "sentencias": [
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", 42] },
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", ""] },
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", null] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un argumento que no existe no identifica la comanda (?0, ? sin número, más allá de los que hay)",
+      "sentencias": [
+        { "sql": "DELETE FROM Comandas WHERE ID_Comanda = ?0", "args": ["c-1"] },
+        { "sql": "DELETE FROM Comandas WHERE ID_Comanda = ?", "args": ["c-1"] },
+        { "sql": "DELETE FROM Comandas WHERE ID_Comanda = ?5", "args": ["c-1"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "si una sentencia de comandas no dice la suya, el cambio queda incierto aunque otra sí la diga",
+      "sentencias": [
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", "c-1"] },
+        { "sql": "DELETE FROM Detalle_Comanda WHERE ID_Detalle = ?1", "args": ["d-1"] }
+      ],
+      "aviso": { "tablas": ["comandas", "detalle_comanda"], "comanda": { "ids": ["c-1"], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "el stock avisa al catálogo sin tocar los tickets",
+      "sentencias": [
+        { "sql": "UPDATE Lotes_Producto SET Stock_Disponible=5", "args": [] }
+      ],
+      "aviso": { "tablas": ["lotes_producto"], "comanda": { "ids": [], "touchedComanda": false, "uncertain": false, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "todas las tablas del catálogo cuentan como catálogo",
+      "sentencias": [
+        { "sql": "INSERT INTO Productos (ID_Producto, Nombre) VALUES (?1, ?2)", "args": ["p-1", "Caña"] },
+        { "sql": "UPDATE Categorias_Producto SET Nombre = ?1 WHERE ID_Categoria = ?2", "args": ["Bebidas", "cat-1"] },
+        { "sql": "DELETE FROM Producto_Alergenos WHERE ID_Producto = ?1", "args": ["p-1"] },
+        { "sql": "INSERT INTO Alergenos (ID_Alergeno, Nombre) VALUES (?1, ?2)", "args": ["a-1", "Gluten"] },
+        { "sql": "INSERT INTO Lote_Consumos (ID_Consumo, ID_Lote) VALUES (?1, ?2)", "args": ["lc-1", "l-1"] }
+      ],
+      "aviso": { "tablas": ["alergenos", "categorias_producto", "lote_consumos", "producto_alergenos", "productos"], "comanda": { "ids": [], "touchedComanda": false, "uncertain": false, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "una tabla que no es de tickets ni del catálogo sólo se nombra",
+      "sentencias": [
+        { "sql": "UPDATE Reservas SET Estado = ?1 WHERE ID_Reserva = ?2", "args": ["CANCELADA", "r-1"] }
+      ],
+      "aviso": { "tablas": ["reservas"], "comanda": { "ids": [], "touchedComanda": false, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "varias sentencias: tablas e ids sin repetir y en orden",
+      "sentencias": [
+        { "sql": "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto) VALUES (?1, ?2, ?3)", "args": ["d-9", "c-b", "p-1"] },
+        { "sql": "UPDATE Lotes_Producto SET Stock_Disponible = Stock_Disponible - ?1 WHERE ID_Lote = ?2", "args": [1, "l-1"] },
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Abierta", "c-b"] },
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Abierta", "c-a"] },
+        { "sql": "UPDATE Detalle_Comanda SET Estado_Cocina = ?1 WHERE ID_Comanda = ?2", "args": ["LISTO", "c-b"] }
+      ],
+      "aviso": { "tablas": ["comandas", "detalle_comanda", "lotes_producto"], "comanda": { "ids": ["c-a", "c-b"], "touchedComanda": true, "uncertain": false, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "una forma desconocida lo refresca todo",
+      "sentencias": [
+        { "sql": "WITH x AS (SELECT 1) UPDATE Productos SET Nombre='x'", "args": [] }
+      ],
+      "aviso": { "tablas": null, "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "una forma desconocida entre otras: sin tablas, pero con las comandas que sí se leen",
+      "sentencias": [
+        { "sql": "UPDATE Comandas SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", "c-1"] },
+        { "sql": "WITH nuevas AS (SELECT ?1 AS id) INSERT INTO Detalle_Comanda (ID_Detalle) SELECT id FROM nuevas", "args": ["d-1"] }
+      ],
+      "aviso": { "tablas": null, "comanda": { "ids": ["c-1"], "touchedComanda": true, "uncertain": true, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "una sentencia que no escribe tampoco se sabe clasificar",
+      "sentencias": [
+        { "sql": "SELECT 1", "args": [] }
+      ],
+      "aviso": { "tablas": null, "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "un UPDATE con la tabla entre comillas dobles se reconoce",
+      "sentencias": [
+        { "sql": "UPDATE \"Comandas\" SET Estado = ?1 WHERE ID_Comanda = ?2", "args": ["Pagada", "c-1"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": ["c-1"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un DELETE con la tabla entre corchetes se reconoce",
+      "sentencias": [
+        { "sql": "DELETE FROM [Detalle_Comanda] WHERE ID_Comanda = ?1", "args": ["c-1"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": ["c-1"], "touchedComanda": true, "uncertain": false, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un UPDATE con la tabla entre acentos graves se reconoce",
+      "sentencias": [
+        { "sql": "UPDATE `Productos` SET Precio_Venta = ?1 WHERE ID_Producto = ?2", "args": [350, "p-1"] }
+      ],
+      "aviso": { "tablas": ["productos"], "comanda": { "ids": [], "touchedComanda": false, "uncertain": false, "touchedCatalog": true } }
+    },
+    {
+      "nombre": "un INSERT con la tabla entre comillas se reconoce, pero sus columnas no se leen: la comanda queda incierta",
+      "sentencias": [
+        { "sql": "INSERT INTO \"Detalle_Comanda\" (ID_Detalle, ID_Comanda) VALUES (?1, ?2)", "args": ["d-1", "c-1"] }
+      ],
+      "aviso": { "tablas": ["detalle_comanda"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "REPLACE INTO se reconoce, pero sus columnas no se leen: la comanda queda incierta",
+      "sentencias": [
+        { "sql": "REPLACE INTO Comandas (ID_Comanda, Estado) VALUES (?1, ?2)", "args": ["c-1", "Abierta"] }
+      ],
+      "aviso": { "tablas": ["comandas"], "comanda": { "ids": [], "touchedComanda": true, "uncertain": true, "touchedCatalog": false } }
+    },
+    {
+      "nombre": "un cambio sin sentencias no avisa de nada",
+      "sentencias": [],
+      "aviso": { "tablas": [], "comanda": { "ids": [], "touchedComanda": false, "uncertain": false, "touchedCatalog": false } }
+    }
+  ]
+}

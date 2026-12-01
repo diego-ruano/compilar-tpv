@@ -1,4 +1,8 @@
 //! Metadatos de un cambio remoto: el SQL y los argumentos nunca cruzan al frontend.
+//!
+//! SEC-SESION: el TenantHub calcula el mismo aviso para mandárselo a cada Handy en lugar de las
+//! sentencias, que llevan datos del negocio. Los dos lados se prueban contra la tabla compartida
+//! `crates/tpv-domain/src/avisos_casos.json`: un criterio nuevo es un caso nuevo ahí.
 use std::{collections::BTreeSet, sync::OnceLock};
 use regex::Regex;
 use serde_json::Value;
@@ -87,5 +91,24 @@ mod tests {
         assert!(v.comanda.uncertain); assert!(v.comanda.touched_comanda);
         let v = aviso(&[SqlStatement { sql: "UPDATE Lotes_Producto SET Stock_Disponible=5".into(), args: vec![] }]);
         assert!(v.comanda.touched_catalog); assert!(!v.comanda.touched_comanda);
+    }
+
+    /// SEC-SESION: la tabla que comparte con el TenantHub. Se compara el JSON entero del aviso, que
+    /// es lo que viaja a la Handy, y no campo a campo.
+    #[test]
+    fn el_aviso_cuadra_con_la_tabla_compartida() {
+        let tabla: Value = serde_json::from_str(include_str!("../../../tpv-domain/src/avisos_casos.json"))
+            .expect("avisos_casos.json no es JSON");
+        let casos = tabla["casos"].as_array().expect("faltan los «casos»");
+        assert!(casos.len() > 20, "la tabla se ha quedado corta: {} casos", casos.len());
+        let mut nombres = BTreeSet::new();
+        for caso in casos {
+            let nombre = caso["nombre"].as_str().expect("un caso sin «nombre»");
+            assert!(nombres.insert(nombre), "{nombre}: nombre repetido");
+            let sentencias: Vec<SqlStatement> = serde_json::from_value(caso["sentencias"].clone())
+                .unwrap_or_else(|e| panic!("{nombre}: las sentencias no son [{{sql, args}}]: {e}"));
+            let esperado = caso.get("aviso").unwrap_or_else(|| panic!("{nombre}: falta «aviso»"));
+            assert_eq!(&serde_json::to_value(aviso(&sentencias)).unwrap(), esperado, "{nombre}");
+        }
     }
 }

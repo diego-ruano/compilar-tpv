@@ -86,6 +86,17 @@ describe("el registro de los fallos de comandos", () => {
         expect(aSentry).toHaveLength(0);
     });
 
+    it("la sesión personal o el enlace caducados de una Handy son respuestas esperadas (SEC-SESION)", () => {
+        registrar(fallo("mesas_get_mesas", "sesion_caducada"));
+        registrar(fallo("login_user", "enlace_caducado"));
+
+        expect(contados.map((c) => [c.code, c.gravedad, c.mensaje])).toEqual([
+            ["sesion_caducada", "normal", null],
+            ["enlace_caducado", "normal", null],
+        ]);
+        expect(aSentry).toHaveLength(0);
+    });
+
     it("el fallo del propio registro no se cuenta: sería un bucle", () => {
         registrar(fallo("telemetria_fallo_de_comando", "internal"));
 

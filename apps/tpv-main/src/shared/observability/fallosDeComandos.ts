@@ -41,6 +41,10 @@ const GRAVEDAD: Record<ErrorCode, GravedadFallo | "ignorar"> = {
     usuario_inactivo: "normal",
     pair_rejected: "normal",
     pair_code_expired: "normal",
+    // SEC-SESION: la sesión personal o el enlace de la Handy han caducado. La app vuelve al login o
+    // pide volver a vincular: es la respuesta esperada, no un fallo del programa.
+    sesion_caducada: "normal",
+    enlace_caducado: "normal",
     not_approved: "ignorar",
 };
 

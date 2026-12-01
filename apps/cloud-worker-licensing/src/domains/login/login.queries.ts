@@ -70,6 +70,9 @@ export async function loginOk(db: Base, idUsuario: string): Promise<LoginOk | nu
 		// LOGIN-06: email ausente → cadena vacía explícita (no un 'admin@local' falso).
 		email: r.email == null ? "" : String(r.email),
 		requiere_setup: Number(r.requiere_setup ?? 0),
+		// SEC-SESION: hasta cuándo trabaja la Handy (`devices.enlace_hasta_ms` de la central). Lo pone
+		// la ruta del login cuando lo lea de la identidad del aparato; hasta entonces, sin enlace.
+		enlace_hasta_ms: null,
 	};
 }
 

@@ -1,0 +1,23 @@
+[
+  { "codigo": "servicio.vender", "nombre": "Comandas, venta y cobro", "grupo": "Servicio" },
+  { "codigo": "servicio.cocina", "nombre": "Preparar líneas de cocina", "grupo": "Servicio" },
+  { "codigo": "reservas.gestionar", "nombre": "Gestionar reservas", "grupo": "Servicio" },
+  { "codigo": "tareas.propias", "nombre": "Ver y finalizar tareas propias", "grupo": "Servicio" },
+  { "codigo": "catalogo.editar", "nombre": "Crear y editar productos y categorías", "grupo": "Inventario" },
+  { "codigo": "catalogo.precios", "nombre": "Cambiar precios e IVA de productos", "grupo": "Inventario" },
+  { "codigo": "catalogo.borrar", "nombre": "Borrar productos y categorías", "grupo": "Inventario" },
+  { "codigo": "stock.recibir", "nombre": "Recibir mercancía", "grupo": "Inventario" },
+  { "codigo": "stock.editar_lotes", "nombre": "Editar datos de lotes", "grupo": "Inventario" },
+  { "codigo": "stock.ajustar", "nombre": "Ajustar existencias", "grupo": "Inventario" },
+  { "codigo": "proveedores.gestionar", "nombre": "Gestionar proveedores y vínculos", "grupo": "Gestión" },
+  { "codigo": "pedidos.gestionar", "nombre": "Gestionar pedidos a proveedores", "grupo": "Gestión" },
+  { "codigo": "tareas.gestionar", "nombre": "Administrar tareas y asignaciones", "grupo": "Gestión" },
+  { "codigo": "horarios.gestionar", "nombre": "Gestionar horarios", "grupo": "Gestión" },
+  { "codigo": "plano.gestionar", "nombre": "Editar salones y mesas", "grupo": "Gestión" },
+  { "codigo": "estadisticas.ver", "nombre": "Consultar estadísticas", "grupo": "Gestión" },
+  { "codigo": "clientes.gestionar", "nombre": "Consultar y gestionar clientes", "grupo": "Gestión" },
+  { "codigo": "clientes.recalcular", "nombre": "Recalcular gasto de clientes", "grupo": "Gestión" },
+  { "codigo": "cuentas.cobros", "nombre": "Consultar, reimprimir y devolver cobros", "grupo": "Caja" },
+  { "codigo": "cuentas.gastos", "nombre": "Consultar y gestionar gastos y totales", "grupo": "Caja" },
+  { "codigo": "caja.cerrar", "nombre": "Gestionar cierres de caja", "grupo": "Caja" }
+]

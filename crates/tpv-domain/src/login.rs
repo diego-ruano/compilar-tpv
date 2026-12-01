@@ -68,6 +68,7 @@ pub fn validate_email_basic(email: &str) -> bool {
 
 /// RI-83: haber fichado la entrada permite acceder también después de la salida final.
 /// La pausa de un turno partido requiere su segunda entrada; iniciar sesión nunca ficha.
+/// SEC-SESION: el login de la Handy en la nube decide igual; los casos, en `acceso_fichaje_casos.json`.
 pub fn validar_acceso_por_fichaje(
     entrada_1: bool,
     salida_1: bool,
@@ -106,6 +107,40 @@ mod tests_acceso_por_fichaje {
         assert!(validar_acceso_por_fichaje(true, false, false, false).is_ok());
         assert!(validar_acceso_por_fichaje(true, true, false, false).is_ok());
         assert!(validar_acceso_por_fichaje(true, true, true, true).is_ok());
+    }
+
+    /// SEC-SESION: la tabla que comparte con el login de la Handy en la nube, caso a caso y con la
+    /// frase exacta del rechazo.
+    #[test]
+    fn el_acceso_cuadra_con_la_tabla_compartida() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Caso {
+            nombre: String,
+            entrada_1: bool,
+            salida_1: bool,
+            turno_partido: bool,
+            entrada_2: bool,
+            error: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Tabla {
+            casos: Vec<Caso>,
+        }
+        let tabla: Tabla = serde_json::from_str(include_str!("acceso_fichaje_casos.json"))
+            .expect("acceso_fichaje_casos.json no tiene la forma de la tabla");
+        let mut vistas = std::collections::BTreeSet::new();
+        for caso in &tabla.casos {
+            let entradas = (caso.entrada_1, caso.salida_1, caso.turno_partido, caso.entrada_2);
+            assert!(vistas.insert(entradas), "{}: combinación repetida", caso.nombre);
+            assert_eq!(
+                validar_acceso_por_fichaje(caso.entrada_1, caso.salida_1, caso.turno_partido, caso.entrada_2).err(),
+                caso.error,
+                "{}",
+                caso.nombre
+            );
+        }
+        assert_eq!(vistas.len(), 16, "la tabla tiene que traer las dieciséis combinaciones");
     }
 
     #[test]

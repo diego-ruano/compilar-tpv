@@ -1,0 +1,22 @@
+{
+  "//": "RI-83 · Quién puede entrar según lo que ha fichado hoy, igual en la Main (`tpv_domain::login::validar_acceso_por_fichaje`) y en el login de la Handy en la nube (SEC-SESION). La lee `crates/tpv-domain/src/login.rs`. Cada caso es el estado del fichaje de la jornada: `entrada_1` y `salida_1` (la primera parte tiene su entrada o su salida), `turno_partido` (la jornada está marcada como partida) y `entrada_2` (la segunda parte tiene su entrada). `error` es la frase exacta con la que se rechaza (con el código `validation`) o null si se entra. Entrar nunca ficha. Están las dieciséis combinaciones, también las que el fichaje no deja que se den, para que los dos lados digan lo mismo en todas. Un criterio nuevo es un caso nuevo aquí.",
+  "casos": [
+    { "nombre": "sin la entrada fichada no se entra", "entrada_1": false, "salida_1": false, "turno_partido": false, "entrada_2": false, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "sin la entrada fichada no se entra, tampoco en una jornada partida", "entrada_1": false, "salida_1": false, "turno_partido": true, "entrada_2": false, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "con la entrada fichada se entra", "entrada_1": true, "salida_1": false, "turno_partido": false, "entrada_2": false, "error": null },
+    { "nombre": "con la entrada fichada se entra en una jornada partida antes de la pausa", "entrada_1": true, "salida_1": false, "turno_partido": true, "entrada_2": false, "error": null },
+    { "nombre": "tras la salida de una jornada que no es partida se sigue entrando", "entrada_1": true, "salida_1": true, "turno_partido": false, "entrada_2": false, "error": null },
+    { "nombre": "en la pausa de una jornada partida no se entra", "entrada_1": true, "salida_1": true, "turno_partido": true, "entrada_2": false, "error": "Debes fichar la segunda entrada antes de entrar" },
+    { "nombre": "con la segunda entrada fichada se vuelve a entrar", "entrada_1": true, "salida_1": true, "turno_partido": true, "entrada_2": true, "error": null },
+
+    { "nombre": "no se da: una segunda entrada en una jornada que no es partida", "entrada_1": true, "salida_1": true, "turno_partido": false, "entrada_2": true, "error": null },
+    { "nombre": "no se da: una segunda entrada sin la primera salida", "entrada_1": true, "salida_1": false, "turno_partido": true, "entrada_2": true, "error": null },
+    { "nombre": "no se da: una segunda entrada sin la primera salida ni jornada partida", "entrada_1": true, "salida_1": false, "turno_partido": false, "entrada_2": true, "error": null },
+    { "nombre": "no se da: una salida sin entrada", "entrada_1": false, "salida_1": true, "turno_partido": false, "entrada_2": false, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "no se da: una salida sin entrada en una jornada partida", "entrada_1": false, "salida_1": true, "turno_partido": true, "entrada_2": false, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "no se da: las dos partes sin la primera entrada", "entrada_1": false, "salida_1": true, "turno_partido": true, "entrada_2": true, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "no se da: una segunda entrada sin primera parte", "entrada_1": false, "salida_1": false, "turno_partido": true, "entrada_2": true, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "no se da: una segunda entrada sin primera parte ni jornada partida", "entrada_1": false, "salida_1": false, "turno_partido": false, "entrada_2": true, "error": "Debes fichar entrada antes de entrar" },
+    { "nombre": "no se da: una salida y una segunda entrada sin primera entrada ni jornada partida", "entrada_1": false, "salida_1": true, "turno_partido": false, "entrada_2": true, "error": "Debes fichar entrada antes de entrar" }
+  ]
+}

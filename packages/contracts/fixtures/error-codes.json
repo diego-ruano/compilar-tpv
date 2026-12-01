@@ -27,7 +27,9 @@
     { "wire": "usuario_inactivo", "code": "usuario_inactivo", "porque": "un administrador ha desactivado al usuario con la sesión abierta; la UI cierra la sesión y el login dice por qué" },
     { "wire": "pair_rejected", "code": "pair_rejected", "porque": "EMPAREJAR-ESPERA: la Main ha rechazado la vinculación. La Handy deja de esperar; ante la red, un 503 o un 429 sigue esperando" },
     { "wire": "pair_code_expired", "code": "pair_code_expired", "porque": "EMPAREJAR-ESPERA: el código de vinculación ha caducado. La Handy deja de esperar y la pantalla pide un código nuevo" },
-    { "wire": "pair_signature_invalid", "code": "validation", "porque": "EMPAREJAR-ESPERA: la firma de una consulta de la Handy que se vincula no vale. Con la misma clave, repetir no lo cambia: la Handy deja de esperar. No es el bad_device_signature de las rutas con token, que sigue siendo external" }
+    { "wire": "pair_signature_invalid", "code": "validation", "porque": "EMPAREJAR-ESPERA: la firma de una consulta de la Handy que se vincula no vale. Con la misma clave, repetir no lo cambia: la Handy deja de esperar. No es el bad_device_signature de las rutas con token, que sigue siendo external" },
+    { "wire": "sesion_caducada", "code": "sesion_caducada", "porque": "SEC-SESION: la sesión personal de la Handy en la nube ya no vale (cerrada, sin usar, pasada de su tope o con el PIN cambiado). La app borra la credencial y vuelve al login diciendo por qué. Sale con 403: el 401 es del aparato y renueva su token" },
+    { "wire": "enlace_caducado", "code": "enlace_caducado", "porque": "SEC-SESION: el enlace para trabajar de la Handy ha caducado (las horas desde que se vinculó). La app cierra la sesión y la pantalla de la Handy ofrece «Vincular de nuevo» como acción principal" }
   ],
 
   "normalizacion": [
@@ -73,6 +75,8 @@
     "reserva_solapada",
     "usuario_inactivo",
     "pair_rejected",
-    "pair_code_expired"
+    "pair_code_expired",
+    "sesion_caducada",
+    "enlace_caducado"
   ]
 }

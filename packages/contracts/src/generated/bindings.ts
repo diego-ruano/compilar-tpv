@@ -1200,7 +1200,24 @@ export type ErrorCode =
  *  El **código de vinculación ha caducado**: la espera de la Handy termina y la pantalla pide un
  *  código nuevo (EMPAREJAR-ESPERA).
  */
-"pair_code_expired";
+"pair_code_expired" |
+/**
+ *  SEC-SESION · La **sesión personal** de la Handy en la nube ya no vale: se ha cerrado, lleva
+ *  demasiado rato sin usarse, ha pasado su tope de horas o ha cambiado el PIN de quien la abrió.
+ *
+ *  Tiene código propio porque la app **hace algo distinto**: borra la credencial, cierra la sesión
+ *  y vuelve al login diciendo por qué. No es `PermisoDenegado` («no puedes») ni un 401, que es del
+ *  aparato y hace que se renueve su token.
+ */
+"sesion_caducada" |
+/**
+ *  SEC-SESION · El **enlace para trabajar** de la Handy ha caducado: han pasado las horas que le
+ *  dio la vinculación, y no trabaja (ni ficha) hasta que la vuelvan a vincular en la Main.
+ *
+ *  Tiene código propio porque la app **hace algo distinto**: cierra la sesión, y la pantalla de la
+ *  Handy lo dice y ofrece «Vincular de nuevo» como acción principal.
+ */
+"enlace_caducado";
 
 export type EstadoColaImagenes = {
 	pendientes: number,
@@ -1747,6 +1764,12 @@ export type LoginOk = {
 	rol: string,
 	email: string,
 	requiere_setup: number,
+	/**
+	 *  SEC-SESION · Hasta cuándo trabaja esta Handy (epoch ms): el enlace que le dio la vinculación.
+	 *  La pantalla avisa antes de que llegue. No es secreto. `None` en la Main, que no tiene enlace,
+	 *  y cuando el worker no lo manda (`default`).
+	 */
+	enlace_hasta_ms?: number | null,
 };
 
 export type LoginUserArgs = {

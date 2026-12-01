@@ -113,6 +113,19 @@ pub enum ErrorCode {
     /// El **código de vinculación ha caducado**: la espera de la Handy termina y la pantalla pide un
     /// código nuevo (EMPAREJAR-ESPERA).
     PairCodeExpired,
+    /// SEC-SESION · La **sesión personal** de la Handy en la nube ya no vale: se ha cerrado, lleva
+    /// demasiado rato sin usarse, ha pasado su tope de horas o ha cambiado el PIN de quien la abrió.
+    ///
+    /// Tiene código propio porque la app **hace algo distinto**: borra la credencial, cierra la sesión
+    /// y vuelve al login diciendo por qué. No es `PermisoDenegado` («no puedes») ni un 401, que es del
+    /// aparato y hace que se renueve su token.
+    SesionCaducada,
+    /// SEC-SESION · El **enlace para trabajar** de la Handy ha caducado: han pasado las horas que le
+    /// dio la vinculación, y no trabaja (ni ficha) hasta que la vuelvan a vincular en la Main.
+    ///
+    /// Tiene código propio porque la app **hace algo distinto**: cierra la sesión, y la pantalla de la
+    /// Handy lo dice y ofrece «Vincular de nuevo» como acción principal.
+    EnlaceCaducado,
 }
 
 /// Lo que se dice cuando el usuario de la sesión ya no está activo. El mismo texto en la Main y en el
@@ -125,6 +138,14 @@ pub const PAIR_REJECTED: &str =
 
 /// El código de vinculación ha caducado. El mismo texto en el worker (`MENSAJES.pair_code_expired`).
 pub const PAIR_CODE_EXPIRED: &str = "El código de vinculación ha caducado. Genera uno nuevo en el TPV principal.";
+
+/// SEC-SESION · La sesión personal de la Handy en la nube ya no vale. El mismo texto en el worker
+/// (`MENSAJES.sesion_caducada`).
+pub const SESION_CADUCADA: &str = "Tu sesión ha caducado. Vuelve a entrar.";
+
+/// SEC-SESION · El enlace para trabajar de la Handy ha caducado. El mismo texto en el worker
+/// (`MENSAJES.enlace_caducado`).
+pub const ENLACE_CADUCADO: &str = "Este aparato tiene que volver a vincularse en la Main para trabajar.";
 
 impl ErrorCode {
     /// Catálogo generado desde el enum; no hay listas paralelas (RI-48).
@@ -164,6 +185,8 @@ impl ErrorCode {
             ErrorCode::UsuarioInactivo => USUARIO_INACTIVO,
             ErrorCode::PairRejected => PAIR_REJECTED,
             ErrorCode::PairCodeExpired => PAIR_CODE_EXPIRED,
+            ErrorCode::SesionCaducada => SESION_CADUCADA,
+            ErrorCode::EnlaceCaducado => ENLACE_CADUCADO,
         }
     }
 
@@ -227,6 +250,10 @@ impl ErrorCode {
             "usuario_inactivo" => ErrorCode::UsuarioInactivo,
             "pair_rejected" => ErrorCode::PairRejected,
             "pair_code_expired" => ErrorCode::PairCodeExpired,
+            // SEC-SESION: la sesión personal y el enlace de una Handy. Llegan con un 403: el 401 es
+            // del aparato, y el cliente lo trata como «renueva el token».
+            "sesion_caducada" => ErrorCode::SesionCaducada,
+            "enlace_caducado" => ErrorCode::EnlaceCaducado,
             _ => ErrorCode::External,
         }
     }
@@ -472,6 +499,29 @@ mod tests {
         for &code in ErrorCode::TODOS {
             assert_eq!(ErrorCode::from_code(&wire_de(code)), Some(code), "{code:?}");
             assert_eq!(code.wire(), wire_de(code), "{code:?}: wire() y serde se separan");
+        }
+    }
+
+    /// Las frases que dicen la Main y el worker para el mismo caso son la misma (`MENSAJES` de
+    /// `lib/errorCodes.ts`): quien está delante no puede leer dos cosas según por dónde le llegue.
+    #[test]
+    fn las_frases_compartidas_son_las_del_worker() {
+        const WORKER: &str = include_str!("../../../apps/cloud-worker-licensing/src/lib/errorCodes.ts");
+        for (code, frase) in [
+            (ErrorCode::UsuarioInactivo, USUARIO_INACTIVO),
+            (ErrorCode::PairRejected, PAIR_REJECTED),
+            (ErrorCode::PairCodeExpired, PAIR_CODE_EXPIRED),
+            // SEC-SESION
+            (ErrorCode::SesionCaducada, SESION_CADUCADA),
+            (ErrorCode::EnlaceCaducado, ENLACE_CADUCADO),
+        ] {
+            let entrada = format!("\t{}: \"{frase}\",", code.wire());
+            assert!(
+                WORKER.lines().any(|l| l == entrada),
+                "MENSAJES.{} del worker no dice «{frase}»",
+                code.wire()
+            );
+            assert_eq!(code.default_message(), frase, "{code:?}");
         }
     }
 

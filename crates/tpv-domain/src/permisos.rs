@@ -1,5 +1,8 @@
 //! RI-70: catálogo estable de capacidades. Los roles conceden acciones, no rutas ni SQL.
 pub const ADMIN: &str = "Administrador";
+/// `(código, nombre, grupo)`. SEC-SESION: el worker decide con el mismo catálogo, que lee de
+/// `permisos_catalogo.json` (`[{codigo, nombre, grupo}]`, en este orden); un test comprueba que los
+/// dos dicen lo mismo. Una capacidad nueva va aquí y allí.
 pub const CATALOGO: &[(&str, &str, &str)] = &[
     ("servicio.vender", "Comandas, venta y cobro", "Servicio"),
     ("servicio.cocina", "Preparar líneas de cocina", "Servicio"),
@@ -42,5 +45,23 @@ mod tests {
         assert!(permite(ADMIN, &[], "stock.ajustar"));
         assert!(!permite(ADMIN, &[], "usuarios.promover"));
         assert!(validar_lista(&["stock.ajustar".into(), "stock.ajustar".into()]).is_err());
+    }
+
+    /// SEC-SESION: el catálogo que lee el worker (`permisos_catalogo.json`) es éste, entrada a
+    /// entrada y en el mismo orden. Si no, la nube concedería o denegaría algo distinto que la Main.
+    #[test]
+    fn el_catalogo_del_worker_es_el_mismo() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Permiso {
+            codigo: String,
+            nombre: String,
+            grupo: String,
+        }
+        let json: Vec<Permiso> = serde_json::from_str(include_str!("permisos_catalogo.json"))
+            .expect("permisos_catalogo.json no es una lista de {codigo, nombre, grupo}");
+        let del_json: Vec<(&str, &str, &str)> =
+            json.iter().map(|p| (p.codigo.as_str(), p.nombre.as_str(), p.grupo.as_str())).collect();
+        assert_eq!(del_json, CATALOGO, "permisos_catalogo.json y CATALOGO no dicen lo mismo");
     }
 }

@@ -27,6 +27,31 @@ pub struct LoginOk {
     pub rol: String,
     pub email: String,
     pub requiere_setup: i64,
+    /// SEC-SESION · Hasta cuándo trabaja esta Handy (epoch ms): el enlace que le dio la vinculación.
+    /// La pantalla avisa antes de que llegue. No es secreto. `None` en la Main, que no tiene enlace,
+    /// y cuando el worker no lo manda (`default`).
+    #[serde(default)]
+    pub enlace_hasta_ms: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests_login_ok {
+    use super::LoginOk;
+
+    /// SEC-SESION: una respuesta sin `enlace_hasta_ms` se lee, sin enlace.
+    #[test]
+    fn un_login_sin_enlace_se_lee() {
+        let ok: LoginOk = serde_json::from_str(
+            r#"{"id_usuario":"u1","id_trabajador":null,"nombre":"Ana","apellido":null,"rol":"Camarero","email":"","requiere_setup":0}"#,
+        )
+        .expect("el login sin enlace_hasta_ms");
+        assert_eq!(ok.enlace_hasta_ms, None);
+        let ok: LoginOk = serde_json::from_str(
+            r#"{"id_usuario":"u1","id_trabajador":null,"nombre":"Ana","apellido":null,"rol":"Camarero","email":"","requiere_setup":0,"enlace_hasta_ms":1764590400000}"#,
+        )
+        .expect("el login con enlace_hasta_ms");
+        assert_eq!(ok.enlace_hasta_ms, Some(1_764_590_400_000));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]

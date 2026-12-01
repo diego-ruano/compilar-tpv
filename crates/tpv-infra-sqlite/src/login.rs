@@ -758,6 +758,8 @@ impl LoginRepository for SqliteLoginRepository {
             rol: rec.rol,
             email: rec.email,
             requiere_setup: rec.requiere_setup,
+            // SEC-SESION: la Main no tiene enlace; lo tiene cada Handy, y se lo da la nube.
+            enlace_hasta_ms: None,
         })
     }
 

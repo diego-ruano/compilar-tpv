@@ -319,6 +319,24 @@ mod tests_respuesta_api {
         }
     }
 
+    /// SEC-SESION: la sesión personal y el enlace de una Handy caducados llegan con su código, venga
+    /// como venga, y con un 403 que no es el del aparato. Sin frase, se enseña la del catálogo.
+    #[test]
+    fn la_sesion_y_el_enlace_caducados_llegan_con_su_codigo() {
+        for (body, esperado) in [
+            (r#"{"ok":false,"code":"sesion_caducada","error":"sesion_caducada"}"#, ErrorCode::SesionCaducada),
+            (r#"{"ok":false,"error":"sesion_caducada"}"#, ErrorCode::SesionCaducada),
+            (r#"{"ok":false,"code":"enlace_caducado","error":"enlace_caducado"}"#, ErrorCode::EnlaceCaducado),
+            (r#"{"ok":false,"error":"enlace_caducado"}"#, ErrorCode::EnlaceCaducado),
+        ] {
+            assert_eq!(code_de(403, body), esperado, "body: {body}");
+        }
+        let dto: AppErrorDto = AppError::from_wire("sesion_caducada").into();
+        assert_eq!(dto.message, tpv_contracts::errors::SESION_CADUCADA);
+        let dto: AppErrorDto = AppError::from_wire("enlace_caducado").into();
+        assert_eq!(dto.message, tpv_contracts::errors::ENLACE_CADUCADO);
+    }
+
     /// Sin frase propia en la respuesta, se enseña la del catálogo, que es la misma del worker.
     #[test]
     fn el_rechazo_sin_frase_se_ensena_con_la_del_catalogo() {

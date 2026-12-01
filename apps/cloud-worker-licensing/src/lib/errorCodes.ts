@@ -53,6 +53,10 @@ const NEGOCIO: Record<string, ErrorCode> = {
 	// un 503, un 429) lo sigue esperando.
 	pair_rejected: "pair_rejected",
 	pair_code_expired: "pair_code_expired",
+	// SEC-SESION: la sesión personal de la Handy ya no vale (vuelve al login) y el enlace del aparato ha
+	// caducado (hay que volver a vincularlo en la Main). Salen con un 403: el 401 es del aparato.
+	sesion_caducada: "sesion_caducada",
+	enlace_caducado: "enlace_caducado",
 	// La firma de una consulta de la Handy que se vincula (`pairing.firma.ts`): un dato que no vale, y
 	// con la misma clave repetirlo no lo cambia, así que también termina la espera. La hora fuera de
 	// margen (`timestamp_out_of_range`) no: su respuesta trae la hora de la nube, y la siguiente
@@ -157,6 +161,8 @@ const CODIGOS: Record<ErrorCode, true> = {
 	usuario_inactivo: true,
 	pair_rejected: true,
 	pair_code_expired: true,
+	sesion_caducada: true,
+	enlace_caducado: true,
 };
 
 export function esCodigoDelCatalogo(valor: unknown): valor is ErrorCode {
@@ -192,6 +198,10 @@ export const MENSAJES: Readonly<Record<string, string>> = {
 	permiso_denegado: "No tienes permiso para esta acción.",
 	// El mismo texto que la Main (`tpv_contracts::errors::USUARIO_INACTIVO`).
 	usuario_inactivo: "Tu usuario ya no está activo. Habla con un administrador.",
+	// SEC-SESION: los mismos textos que la Main (`tpv_contracts::errors::SESION_CADUCADA` y
+	// `ENLACE_CADUCADO`).
+	sesion_caducada: "Tu sesión ha caducado. Vuelve a entrar.",
+	enlace_caducado: "Este aparato tiene que volver a vincularse en la Main para trabajar.",
 	// Emparejamiento de una Handy
 	invalid_pair_code: "El código de vinculación son 6 cifras.",
 	invalid_pair_secret: "El QR no es válido. Vuelve a escanearlo o escribe el código a mano.",
