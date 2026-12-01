@@ -1500,7 +1500,9 @@ export async function auditAdmin(
 		// DO-PERDIDA: el `inicio` de un log, apuntado antes de abrirlo (`reservarLog`).
 		| "negocio_log_reservado"
 		// DO-SUBIDA: reabrir la subida completa de la Main.
-		| "negocio_subida_reabierta",
+		| "negocio_subida_reabierta"
+		// Vaciar el objeto de un negocio que no se puede poner al día, para darle base después.
+		| "negocio_vaciado",
 	licenseId: string | null,
 	detail: Record<string, unknown>,
 ) {

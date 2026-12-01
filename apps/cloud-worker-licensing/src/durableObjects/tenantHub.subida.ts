@@ -288,8 +288,25 @@ export function subidaParaElSaludo(
 	return { subida: null, caducada, huerfana: null };
 }
 
-/** Lo que enseña `negocio:estado`. Sin datos del negocio. */
-export function estadoParaSoporte(sql: SqlStorage): Record<string, unknown> | null {
+/**
+ * Lo que enseña `negocio:estado`. Sin datos del negocio. Con su forma escrita: un `unknown` no cruza
+ * el RPC del objeto, y el tipo de `estadoDeLaBase` visto desde el Worker se quedaría sin su rama `ok`.
+ */
+export type SubidaParaSoporte = {
+	estado: EstadoDeSubida;
+	origen: OrigenDeSubida;
+	mainDeviceId: string | null;
+	desde: string;
+	hasta: string;
+	filasDeclaradas: number | null;
+	filasEscritas: number;
+	bytesCrecidos: number;
+	paginas: number;
+	primeraPagina: string | null;
+	terminada: string | null;
+};
+
+export function estadoParaSoporte(sql: SqlStorage): SubidaParaSoporte | null {
 	const p = leerSubida(sql);
 	if (!p) return null;
 	return {

@@ -1,4 +1,5 @@
 import type { ModoDeVuelta } from "./tenantHub.instante";
+import type { SubidaParaSoporte } from "./tenantHub.subida";
 import type { InternalApplyCommand } from "./tenantHub.types";
 
 export type ValorJson = null | string | number | boolean | object;
@@ -62,7 +63,7 @@ export type EstadoDeLaBase = {
 	/** Sesiones autenticadas ahora mismo. */
 	sesiones: number;
 	/** DO-SUBIDA: la subida completa que se le pidió a la Main (`tenantHub.subida.ts`), o `null`. */
-	subida: Record<string, unknown> | null;
+	subida: SubidaParaSoporte | null;
 };
 
 /**
