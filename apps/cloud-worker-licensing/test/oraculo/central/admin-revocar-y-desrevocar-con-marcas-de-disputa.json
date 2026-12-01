@@ -181,7 +181,8 @@
 							"last_seen_at_ms": "T0+0d 00:02",
 							"revoked_at_ms": null,
 							"device_pubkey_b64": "‹clave pública de equipo-del-bar›",
-							"pubkey_alg": "ed25519"
+							"pubkey_alg": "ed25519",
+							"enlace_hasta_ms": null
 						}
 					}
 				],
@@ -1075,7 +1076,8 @@
 				"last_seen_at_ms": "T0+0d 00:02",
 				"revoked_at_ms": null,
 				"device_pubkey_b64": "‹clave pública de equipo-del-bar›",
-				"pubkey_alg": "ed25519"
+				"pubkey_alg": "ed25519",
+				"enlace_hasta_ms": null
 			}
 		],
 		"email_codes": [],

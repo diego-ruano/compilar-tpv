@@ -20,6 +20,11 @@
             "nombre": "0002_avisos_enviando.sql",
             "hash": "‹el hash de la migración›",
             "aplicadaMs": 1764036000000
+          },
+          {
+            "nombre": "0003_enlace_handy.sql",
+            "hash": "‹el hash de la migración›",
+            "aplicadaMs": 1764036000000
           }
         ],
         "averia": null,
@@ -67,7 +72,7 @@
           "generada": "2026-11-25T01:00:00.000Z",
           "filas": 0,
           "tablas": 22,
-          "ultimaMigracion": "0002_avisos_enviando.sql",
+          "ultimaMigracion": "0003_enlace_handy.sql",
           "marcador": "0000007c-00000000-00001539-1d4f98cc48c4ec6dd63ffec04de4ca7c",
           "pedida": "2026-11-25T01:00:00.000Z"
         }
@@ -138,6 +143,11 @@
           },
           {
             "nombre": "0002_avisos_enviando.sql",
+            "hash": "‹el hash de la migración›",
+            "aplicadaMs": 1764036000000
+          },
+          {
+            "nombre": "0003_enlace_handy.sql",
             "hash": "‹el hash de la migración›",
             "aplicadaMs": 1764036000000
           }
@@ -227,6 +237,11 @@
             "nombre": "0002_avisos_enviando.sql",
             "hash": "‹el hash de la migración›",
             "aplicadaMs": 1764036000000
+          },
+          {
+            "nombre": "0003_enlace_handy.sql",
+            "hash": "‹el hash de la migración›",
+            "aplicadaMs": 1764036000000
           }
         ],
         "averia": null,
@@ -278,6 +293,11 @@
           },
           {
             "nombre": "0002_avisos_enviando.sql",
+            "hash": "‹el hash de la migración›",
+            "aplicadaMs": 1764036000000
+          },
+          {
+            "nombre": "0003_enlace_handy.sql",
             "hash": "‹el hash de la migración›",
             "aplicadaMs": 1764036000000
           }
