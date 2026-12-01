@@ -58,9 +58,6 @@ const filtroExterior: MiddlewareHandler<Ctx> = async (c, next) => {
 	await next();
 };
 
-/** La Main que habla por estas rutas: token + device-proof + licencia viva + rol `tpv`. */
-const laMain = [tenantAuth, soloLaMainVigente("forbidden_not_tpv", 401)] as const;
-
 // ---- Handy (anónimos, firmados por el dispositivo que reclamó) ----
 
 pairingRoutes.post("/claim", filtroExterior, cuerpoConIdentificador(S.claimSchema), async (c) =>
@@ -93,11 +90,15 @@ pairingRoutes.post("/cancel", filtroDeLaEspera, cuerpoConIdentificador(S.cancelS
 );
 
 // ---- Main / TPV ----
+//
+// La Main que habla por estas rutas: token + device-proof + licencia viva (`tenantAuth`) + rol `tpv`
+// vigente (`soloLaMainVigente`). SEC-SESION (9.2): escrito en cada ruta, y no esparcido desde una
+// lista, para que su marca se lea en su cadena; van fuera del TenantHub y no llevan sesión personal.
 
 // SEC-SESION: con las horas del enlace de la Handy que se vincule (`{ horas_enlace }`, de 1 a 720; sin
 // ellas, 8), que la Main saca de su `Horas_Enlace_Handy`. Sin cuerpo, o con `null`, también 8
 // (`cuerpoOpcional`).
-pairingRoutes.post("/create", ...laMain, cuerpoOpcional(S.crearCodigoSchema), async (c) =>
+pairingRoutes.post("/create", tenantAuth, soloLaMainVigente("forbidden_not_tpv", 401), cuerpoOpcional(S.crearCodigoSchema), async (c) =>
 	responder(
 		c,
 		await crearCodigo(
@@ -111,18 +112,18 @@ pairingRoutes.post("/create", ...laMain, cuerpoOpcional(S.crearCodigoSchema), as
 	),
 );
 
-pairingRoutes.post("/pending", ...laMain, async (c) =>
+pairingRoutes.post("/pending", tenantAuth, soloLaMainVigente("forbidden_not_tpv", 401), async (c) =>
 	responder(c, await solicitudesPendientes(getDb(c.env), c.get("tenantId")!, Date.now())),
 );
 
-pairingRoutes.post("/approve", ...laMain, cuerpoConIdentificador(S.pairCodeSchema), async (c) =>
+pairingRoutes.post("/approve", tenantAuth, soloLaMainVigente("forbidden_not_tpv", 401), cuerpoConIdentificador(S.pairCodeSchema), async (c) =>
 	responder(
 		c,
 		await aprobarSolicitud(getDb(c.env), c.get("tenantId")!, c.req.valid("json").pairCode, Date.now()),
 	),
 );
 
-pairingRoutes.post("/reject", ...laMain, cuerpoConIdentificador(S.pairCodeSchema), async (c) =>
+pairingRoutes.post("/reject", tenantAuth, soloLaMainVigente("forbidden_not_tpv", 401), cuerpoConIdentificador(S.pairCodeSchema), async (c) =>
 	responder(
 		c,
 		await rechazarSolicitud(getDb(c.env), c.get("tenantId")!, c.req.valid("json").pairCode, Date.now()),

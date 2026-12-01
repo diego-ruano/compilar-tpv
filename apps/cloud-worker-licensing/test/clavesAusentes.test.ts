@@ -70,15 +70,16 @@ describe("ids obligatorios que no llegan", () => {
 	it("son un error de validación, no el texto \"undefined\"", () => {
 		expect(Object.keys(problemas(abrirComandaSchema.safeParse({})))).toEqual(["id_mesa"]);
 		expect(Object.keys(problemas(deleteLineaSchema.safeParse({ id_detalle: "d1" })))).toEqual(["id_comanda"]);
-		expect(Object.keys(problemas(kitchenStateSchema.safeParse({ id_detalle: "d1", estado: "PENDIENTE" })))).toEqual([
-			"id_usuario_cocinero",
-		]);
+		// SEC-SESION: quién cocina ya no viaja (lo pone la sesión); la línea sí tiene que venir.
+		expect(Object.keys(problemas(kitchenStateSchema.safeParse({ estado: "PENDIENTE" })))).toEqual(["id_detalle"]);
+		// SEC-SESION: el usuario de la ficha lo deduce la ruta del trabajador del camino; el trabajador sí
+		// tiene que venir.
 		expect(
 			Object.keys(
 				problemas(
-					trabajadorUpdateSchema.safeParse({ id_trabajador: "t1", id_rol: "r1", email: "a@b.es", nombre: "Ana" }),
+					trabajadorUpdateSchema.safeParse({ id_usuario: "u1", id_rol: "r1", email: "a@b.es", nombre: "Ana" }),
 				),
 			),
-		).toEqual(["id_usuario"]);
+		).toEqual(["id_trabajador"]);
 	});
 });

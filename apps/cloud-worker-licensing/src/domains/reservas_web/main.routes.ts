@@ -20,6 +20,7 @@ import { Hono } from "hono";
 
 import type { Env } from "../../env";
 import { soloLaMainVigente, tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 import { agendaDe } from "../../durableObjects/agendaWeb";
 import { cuerpo } from "../../lib/validacion";
@@ -71,8 +72,11 @@ reservasWebMainRoutes.post(
  * El correo al cliente de una reserva web que el restaurante ha cambiado o cancelado. A quién lo
  * dice la nube, no el cuerpo: el cliente de esa reserva, y sólo si es una reserva web (acotado a
  * quién, como los pedidos con FABLE-C). Idempotente por `id_aviso`: repetirlo no manda otro.
+ *
+ * SEC-SESION: lo manda la Main desde su cola (sin persona) y la Handy al guardar o cancelar una
+ * reserva, con la sesión de quien lo hace y su permiso, el de esas acciones: `reservas.gestionar`.
  */
-reservasWebMainRoutes.post("/avisos", cuerpo(avisoReservaWebSchema), async (c) => {
+reservasWebMainRoutes.post("/avisos", conPermiso("reservas.gestionar"), cuerpo(avisoReservaWebSchema), async (c) => {
 	const tenantId = c.get("tenantId");
 	const aviso = c.req.valid("json");
 	const leido = await tenantQuery(c, async (db) => {

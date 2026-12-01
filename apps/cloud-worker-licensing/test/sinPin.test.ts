@@ -41,6 +41,8 @@ describe("Sin_PIN · entrar sin PIN", () => {
 			sql.exec(
 				"INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Sin_PIN) VALUES ('user-1', (SELECT ID_Rol FROM Roles WHERE Nombre_Rol = 'Camarero'), 'ada@test.local', 'h', 'Ada', 1);",
 			);
+			// SEC-SESION: la edición llega al usuario por la ficha del trabajador del camino.
+			sql.exec("INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-1', 'user-1');");
 			const camarero = sql.exec("SELECT ID_Rol AS r FROM Roles WHERE Nombre_Rol = 'Camarero';").one().r;
 			const editar = (cambios: Record<string, unknown>) => {
 				const input = trabajadorUpdateSchema.parse({ ...EDICION, id_rol: camarero, ...cambios }) as any;

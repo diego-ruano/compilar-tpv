@@ -106,14 +106,15 @@ impl VentaRapidaRepository for HttpVentaRapidaRepository {
             .await
     }
 
+    /// SEC-SESION: el responsable inicial es el trabajador de la sesión personal, que pone la nube; el
+    /// `id_trabajador` del puerto (lo usa la Main) no viaja en el cuerpo.
     async fn create_comanda_barra(
         &self,
-        id_trabajador: Option<String>,
+        _id_trabajador: Option<String>,
         get_or_create: bool,
     ) -> AppResult<String> {
         let body = json!({
             "id_comanda": uuid::Uuid::now_v7().to_string(),
-            "id_trabajador": id_trabajador,
             "get_or_create": get_or_create,
         });
         let (resp, _): (JsonValue, _) = self

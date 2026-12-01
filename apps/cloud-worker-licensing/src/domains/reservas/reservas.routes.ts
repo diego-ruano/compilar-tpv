@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as cmd from "./reservas.commands";
@@ -20,7 +21,9 @@ export const reservasRoutes = new Hono<Ctx>();
 
 // AUD-27: lectura por POST (el teléfono y el correo de un cliente van en el cuerpo, no en la URL).
 reservasRoutes.use("/buscar-cliente", lecturaPorPost());
-reservasRoutes.use("*", tenantAuth, alHub);
+// SEC-SESION: todo lo de las reservas, leer y escribir, es `reservas.gestionar`, como los comandos de
+// la Main (`reservas_*`).
+reservasRoutes.use("*", tenantAuth, alHub, conPermiso("reservas.gestionar"));
 
 reservasRoutes.get("/meta", async (c) =>
 	c.json(await tenantQuery(c, (db) => q.meta(db))),

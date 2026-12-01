@@ -132,7 +132,7 @@ describe("el veto va delante del validador del cuerpo", () => {
 // su cadena o declarado antes con `xRoutes.use("/ruta", topeAnonimo())`.
 
 /** Lo que autentica sin leer el cuerpo: el token del negocio, el de administración, el de publicar. */
-const AUTENTICA = /\b(tenantAuth|laMain|requireAdmin|soloConTokenDeRelease)\b/;
+const AUTENTICA = /\b(tenantAuth|requireAdmin|soloConTokenDeRelease)\b/;
 
 /** Un tope del cuerpo. */
 const TOPE = /\b(topeAnonimo|topeDelCuerpo|lecturaPorPost|bodyLimit)\b/;

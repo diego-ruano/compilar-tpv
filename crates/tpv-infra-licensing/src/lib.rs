@@ -2146,10 +2146,13 @@ mod tests_peticion_de_activar {
     }
 }
 
+// SEC-SESION (9.2): un 409 es que esa clave ya guarda otros bytes (`imagen_ya_subida`): la nube no pisa
+// una imagen que ya está, porque subir no pide persona y sería borrarla sin permiso. Reintentar no lo
+// cambia, y como `Err` cortaría el drenaje en ella y nunca subiría las de detrás: se aparta.
 fn clasificar_subida_imagen(status: u16, cuerpo: &[u8]) -> AppResult<ResultadoSubidaImagen> {
     if (200..300).contains(&status) { return Ok(ResultadoSubidaImagen::Subida); }
     let error = AppError::from_api_body(status, &String::from_utf8_lossy(cuerpo));
-    if matches!(status, 400 | 413 | 415 | 422) {
+    if matches!(status, 400 | 409 | 413 | 415 | 422) {
         return Ok(ResultadoSubidaImagen::Rechazada { motivo: error.to_string() });
     }
     Err(error)
@@ -2168,6 +2171,17 @@ mod tests_subida_imagen {
                 Ok(ResultadoSubidaImagen::Rechazada { .. })));
         }
         assert!(matches!(clasificar_subida_imagen(204, b""), Ok(ResultadoSubidaImagen::Subida)));
+    }
+
+    /// SEC-SESION (9.2): la clave ya guarda otros bytes. Se aparta con la frase de la nube, que es lo
+    /// que se enseña en la lista de apartadas; si fuera `Err`, el drenaje se pararía en ella siempre.
+    #[test]
+    fn una_clave_que_ya_guarda_otra_imagen_se_aparta() {
+        let cuerpo = br#"{"ok":false,"code":"conflict","error":"imagen_ya_subida","message":"Ya hay otra imagen guardada con ese nombre. Vuelve a elegir la imagen en su ficha."}"#;
+        match clasificar_subida_imagen(409, cuerpo) {
+            Ok(ResultadoSubidaImagen::Rechazada { motivo }) => assert!(motivo.contains("Ya hay otra imagen guardada"), "{motivo}"),
+            _ => panic!("un 409 tiene que apartar la imagen"),
+        }
     }
 }
 

@@ -1,10 +1,14 @@
 // src/domains/clientes/clientes.routes.ts
+//
+// SEC-SESION: todas piden `clientes.gestionar` a la persona de la sesión, como sus comandos en la Main
+// (la marca va en el `use("*")`, delante de leer el cuerpo).
 
 import { Hono } from "hono";
 
 import type { Env } from "../../env";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as cmd from "./clientes.commands";
@@ -18,7 +22,7 @@ type Ctx = { Bindings: Env; Variables: TenantVars };
 
 export const clientesRoutes = new Hono<Ctx>();
 
-clientesRoutes.use("*", tenantAuth, alHub);
+clientesRoutes.use("*", tenantAuth, alHub, conPermiso("clientes.gestionar"));
 
 clientesRoutes.get("/overview", async (c) => {
 	const ranking = c.req.query("ranking") || "todos";

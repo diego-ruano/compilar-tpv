@@ -18,7 +18,6 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
-import * as z from "zod";
 
 import { centralDePrueba, negocioEnLaCentral } from "./helpers/central";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
@@ -27,6 +26,9 @@ import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: la persona de la Handy, sin su sesión de verdad (un Administrador, el del doble). Las
+// marcas y quién escribe, por la `app` entera, en `puertas.inventario.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** La base del negocio de la prueba: el SQLite del DO con el esquema real. */
 let dbActual: any = null;
@@ -54,7 +56,7 @@ vi.mock("../src/lib/tenantClient", async (original) => ({
 }));
 
 const { inventarioRoutes } = await import("../src/domains/inventario/inventario.routes");
-const { upsertProductoSchema, autorStockSchema } = await import("../src/domains/inventario/inventario.schemas");
+const { upsertProductoSchema } = await import("../src/domains/inventario/inventario.schemas");
 const { validarConMensaje } = await import("../src/lib/validacion");
 const { buildApplyBatch } = await import("../src/durableObjects/tenantHub.lote");
 
@@ -160,12 +162,10 @@ beforeEach(() => {
 
 describe("AUD-17 · el precio de venta no es negativo", () => {
 	it("el cuerpo de la ruta lo rechaza con el texto de la Main; 0 € y sin precio valen", async () => {
-		// Es exactamente el schema de la ruta `POST /productos`.
-		const cuerpoDeLaRuta = upsertProductoSchema.extend({
-			id_usuario: autorStockSchema,
-			conservar_precio: z.boolean().optional(),
-		});
-		const base = { id_categoria: "c1", nombre: "Ajuste", id_usuario: "u1" };
+		// Es exactamente el schema de la ruta `POST /productos`. SEC-SESION: lo que manda de más una
+		// Handy de antes (`id_usuario`, `conservar_precio`) no lo hace fallar: se descarta.
+		const cuerpoDeLaRuta = upsertProductoSchema;
+		const base = { id_categoria: "c1", nombre: "Ajuste", id_usuario: "u1", conservar_precio: false };
 		const malo = await validarConMensaje(cuerpoDeLaRuta, { ...base, precio_venta: -5000 });
 		expect(malo.success).toBe(false);
 		expect((malo as any).mensaje).toBe(PRECIO_NEGATIVO);

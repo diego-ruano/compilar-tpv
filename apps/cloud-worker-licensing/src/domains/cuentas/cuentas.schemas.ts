@@ -48,13 +48,10 @@ export const updatePagoSchema = z.object({
 // Anular un cobro (CUENTA-07). El motivo es OBLIGATORIO: quién y cuándo los pone el sistema, el
 // porqué sólo puede ponerlo quien anula.
 //
-// `id_usuario` viaja en el cuerpo aquí y NO en el input de Tauri, y no es una incoherencia: en la
-// Main la sesión la conoce el backend (SEC-01) y aceptarla de la pantalla sería dejar firmar con el
-// nombre de otro; el worker, en cambio, no tiene sesión de usuario —sólo tenant y dispositivo—, así
-// que su cliente tiene que decírselo. Lo que impide el abuso aquí es otra cosa: esta ruta está
-// vetada a todo lo que no sea la Main (`soloLaMainEscribeCaja`).
+// SEC-SESION: quién anula no viaja en el cuerpo, como en el input de Tauri: en la Main lo pone su
+// sesión (SEC-01) y en la nube, la sesión personal (`actor(c)` en la ruta). El `id_usuario` que mande
+// un cliente de antes se descarta sin leerlo.
 export const anularPagoSchema = z.object({
-	id_usuario: idStr,
 	motivo: z.string().transform(clean).refine(Boolean, "Escribe el motivo de la anulación: queda registrado con tu nombre."),
 	// FISCAL-01: cuál de los dos instrumentos legales se usa. Ausente = "ERROR", que es lo que
 	// hacía el botón único antes de partirlo, así que un cliente antiguo sigue haciendo lo mismo.
@@ -110,9 +107,14 @@ export type UpdateGastoInput = Omit<
 
 export type UpdatePagoInput = Omit<ContractUpdatePagoInput, "id_pago">;
 
-export type AnularPagoInput = Omit<ContractAnularPagoInput, "id_pago" | "motivo"> & {
-	id_usuario: string;
+/** Lo que llega en el cuerpo de anular: lo del input de Tauri, sin el cobro (va en el camino). */
+export type AnularPagoCuerpo = Omit<ContractAnularPagoInput, "id_pago" | "motivo"> & {
 	motivo: string;
+};
+
+/** Lo que necesita el comando: el cuerpo y quién anula, que pone la sesión (SEC-SESION). */
+export type AnularPagoInput = AnularPagoCuerpo & {
+	id_usuario: string;
 };
 
 // ── Drift-guard con los DTOs de Rust (ARCH-03) ───────────────────────────────
@@ -122,4 +124,4 @@ export type AnularPagoInput = Omit<ContractAnularPagoInput, "id_pago" | "motivo"
 type _GCreateGasto = Assert<SameKeys<z.infer<typeof createGastoSchema>, CreateGastoInput>>;
 type _GUpdateGasto = Assert<SameKeys<z.infer<typeof updateGastoSchema>, UpdateGastoInput>>;
 type _GUpdatePago = Assert<SameKeys<z.infer<typeof updatePagoSchema>, UpdatePagoInput>>;
-type _GAnularPago = Assert<SameKeys<z.infer<typeof anularPagoSchema>, AnularPagoInput>>;
+type _GAnularPago = Assert<SameKeys<z.infer<typeof anularPagoSchema>, AnularPagoCuerpo>>;

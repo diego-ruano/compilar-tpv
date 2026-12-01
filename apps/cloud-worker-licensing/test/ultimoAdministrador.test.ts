@@ -16,8 +16,9 @@ import { updateTrabajador } from "../src/domains/trabajadores/trabajadores.comma
  * guarda (`ultimo_administrador`) no se cumple.
  */
 function dejariaSinAdministrador(sql: any, idUsuario: string, idRolNuevo: string, estadoNuevo: string): boolean {
-	const input = { id_usuario: idUsuario, id_rol: idRolNuevo, estado: estadoNuevo } as any;
-	const guarda = updateTrabajador("trab", input, null).command.payload.steps.find(
+	const input = { id_rol: idRolNuevo, estado: estadoNuevo } as any;
+	// SEC-SESION: el usuario que se edita es el de la ficha del trabajador (`trab-<usuario>`).
+	const guarda = updateTrabajador(`trab-${idUsuario}`, input, null).command.payload.steps.find(
 		(p: any) => p.kind === "guard" && p.error === "ultimo_administrador",
 	);
 	const valor = Object.values(sql.exec(guarda.sql, ...guarda.args).toArray()[0] ?? {})[0];
@@ -45,6 +46,7 @@ async function conUsuarios(
 				`${id}@bar.test`,
 				estado,
 			);
+			sqlStorage.exec("INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES (?, ?);", `trab-${id}`, id);
 		}
 		await prueba(sqlStorage);
 	});

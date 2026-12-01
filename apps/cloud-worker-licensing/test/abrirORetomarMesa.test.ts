@@ -6,15 +6,17 @@
 //   · sin comanda abierta, se abre; con una sin trabajador ni líneas, se le pone; con una que ya
 //     lo tiene, o que ya tiene líneas, no se escribe nada;
 //   · lo que devuelve la ruta es la comanda abierta con sus líneas;
-//   · `PUT /comandas/trabajador-if-null` tampoco aplica nada si la comanda ya tiene trabajador.
+//   · `PUT /comandas/trabajador-if-null` tampoco aplica nada si la comanda ya tiene trabajador;
+//   · SEC-SESION: el trabajador que se pone es el de la persona de la sesión, no el id del cuerpo.
 //
-// Que la Main hace lo mismo lo fijan los casos de contrato `mesas/abrir_o_retomar*`.
+// Que la Main hace lo mismo lo fijan los casos de contrato `mesas/abrir_o_retomar*`. Las puertas, por
+// la `app` entera, en `puertas.mesas.test.ts`.
 
 import type { Base } from "../src/lib/sql";
 import { Hono } from "hono";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-const estado = vi.hoisted(() => ({ db: null as unknown, aplicados: [] as string[] }));
+const estado = vi.hoisted(() => ({ db: null as unknown, aplicados: [] as string[], cargas: [] as any[] }));
 
 vi.mock("../src/middleware/tenant", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/middleware/tenant")>()),
@@ -25,12 +27,16 @@ vi.mock("../src/lib/enElHub", () => ({ alHub: async (_c: unknown, next: () => Pr
 vi.mock("../src/lib/tenantClient", () => ({ tenantQuery: (_c: unknown, fn: (db: unknown) => unknown) => fn(estado.db) }));
 vi.mock("../src/lib/rutas", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/lib/rutas")>()),
-	apply: vi.fn(async (_c: unknown, built: { commandName: string }) => {
+	apply: vi.fn(async (_c: unknown, built: { commandName: string; cloudPayload: unknown }) => {
 		estado.aplicados.push(built.commandName);
+		estado.cargas.push(built.cloudPayload);
 		return null;
 	}),
 }));
+// SEC-SESION: la persona de la sesión la fija el test (`fijarPersona`).
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
+import { fijarPersona, restablecerSesionSuelta } from "./helpers/sesionSuelta";
 import { planAbrirORetomar } from "../src/domains/mesas/abrirORetomar";
 import { comandaConLineas } from "../src/domains/mesas/mesas.queries";
 import { mesasRoutes } from "../src/domains/mesas/mesas.routes";
@@ -115,6 +121,10 @@ describe("las rutas", () => {
 			headers: { "Content-Type": "application/json", "X-Idempotency-Key": "op-1" },
 			body: JSON.stringify(cuerpo),
 		});
+	/** Luis (`user-2`, ficha `trab-2`) con su sesión en la Handy. */
+	const luis = () => fijarPersona({ idUsuario: "user-2", idTrabajador: "trab-2", rol: "RolDePrueba", permisos: ["servicio.vender"] });
+
+	afterEach(() => restablecerSesionSuelta());
 
 	it("abrir o retomar devuelve la comanda con sus líneas en una respuesta, y no aplica nada si no hace falta", async () => {
 		await conMesa("ruta", [
@@ -123,7 +133,8 @@ describe("las rutas", () => {
 		], async (db) => {
 			estado.db = db;
 			estado.aplicados = [];
-			const r = await pedir("/comandas/abrir-o-retomar", "POST", { id_mesa: "mesa-1", id_usuario: "user-2" });
+			luis();
+			const r = await pedir("/comandas/abrir-o-retomar", "POST", { id_mesa: "mesa-1" });
 			expect(r.status).toBe(200);
 			const out = (await r.json()) as any;
 			expect([out.comanda.id_comanda, out.comanda.id_trabajador]).toEqual(["comanda-1", "trab-1"]);
@@ -136,16 +147,34 @@ describe("las rutas", () => {
 		await conMesa("ruta-trabajador", [abierta("trab-1")], async (db) => {
 			estado.db = db;
 			estado.aplicados = [];
-			const r = await pedir("/comandas/trabajador-if-null", "PUT", { id_comanda: "comanda-1", id_usuario: "user-2" });
+			luis();
+			const r = await pedir("/comandas/trabajador-if-null", "PUT", { id_comanda: "comanda-1" });
 			expect(await r.json()).toBe(false);
 			expect(estado.aplicados).toEqual([]);
 		});
 		await conMesa("ruta-trabajador-falta", [abierta(null)], async (db) => {
 			estado.db = db;
 			estado.aplicados = [];
-			const r = await pedir("/comandas/trabajador-if-null", "PUT", { id_comanda: "comanda-1", id_usuario: "user-2" });
+			estado.cargas = [];
+			luis();
+			// SEC-SESION: el id de Ana en el cuerpo no cuenta; se pone el de quien tiene la sesión.
+			const r = await pedir("/comandas/trabajador-if-null", "PUT", { id_comanda: "comanda-1", id_usuario: "user-1", id_trabajador: "trab-1" });
 			expect(await r.json()).toBe(true);
 			expect(estado.aplicados).toEqual(["comanda_set_trabajador_if_null"]);
+			expect(estado.cargas[0]).toMatchObject({ id_comanda: "comanda-1", id_trabajador: "trab-2" });
+		});
+	});
+
+	it("SEC-SESION: al abrir la mesa, el trabajador es el de la sesión, aunque el cuerpo traiga otro", async () => {
+		await conMesa("ruta-abre", [], async (db) => {
+			estado.db = db;
+			estado.aplicados = [];
+			estado.cargas = [];
+			luis();
+			const r = await pedir("/comandas/abrir-o-retomar", "POST", { id_mesa: "mesa-1", id_usuario: "user-1", id_trabajador: "trab-1" });
+			expect(r.status).toBe(200);
+			expect(estado.aplicados).toEqual(["abrir_comanda"]);
+			expect(estado.cargas[0]).toMatchObject({ id_mesa: "mesa-1", id_trabajador_o_usuario: "user-2", id_trabajador: "trab-2" });
 		});
 	});
 });

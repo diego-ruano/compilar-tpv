@@ -17,6 +17,9 @@ import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { enElHub } from "./helpers/hub";
 
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: la persona de la sesión, la del doble. La marca de las rutas (`pedidos.gestionar`), por la
+// `app` entera, en `puertas.pedidos_proveedor.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 const TENANT = "t-pedidos";
 let nube: any = null;

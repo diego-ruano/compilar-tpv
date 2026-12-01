@@ -33,17 +33,13 @@ export const crearNotificacionSchema = z
 		path: ["destino_valor"],
 	});
 
-export const marcarLeidaSchema = z.object({
-	id_usuario: z.string().overwrite(recortar).min(1),
-});
-
-/** AUD-26: descartar, restaurar y eliminar dicen en nombre de quién (el usuario de la sesión). */
-export const papeleraSchema = z.object({
-	id_usuario: z.string().overwrite(recortar).min(1),
-});
-
-export const marcarTodasSchema = z.object({
-	id_usuario: z.string().overwrite(recortar).min(1),
+/**
+ * Marcar leída(s), descartar, restaurar y eliminar (AUD-26) actúan en nombre de la persona de la
+ * sesión personal (SEC-SESION): el cuerpo ya no dice quién. El `id_usuario` que mande una Handy de
+ * antes se acepta y no se usa; sin cuerpo, también vale (`cuerpoOpcional`).
+ */
+export const enNombreDeLaSesionSchema = z.object({
+	id_usuario: z.unknown().optional(), // SEC-SESION: lo pone la sesión
 });
 
 export const resolverSchema = z.object({

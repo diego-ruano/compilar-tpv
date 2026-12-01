@@ -14,6 +14,9 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/middleware/tenant", () => ({
 	tenantAuth: async (c: any, next: () => Promise<void>) => {
 		c.set("tenantId", "negocio-cotas");
+		// SEC-SESION: una Handy con el enlace vigente, que es lo que pide la subida (`sinSesion`).
+		c.set("rol", "handy");
+		c.set("enlaceHastaMs", Date.now() + 60 * 60_000);
 		await next();
 	},
 }));
@@ -68,7 +71,8 @@ describe("AUD-31 · PUT /v1/images", () => {
 	function subir(ruta: string, cuerpo: Uint8Array) {
 		const put = vi.fn(async () => ({}));
 		const app = new Hono<{ Bindings: Env }>().route("/v1/images", imagesRoutes);
-		const env = { IMAGES: { put } } as unknown as Env;
+		// La clave aún no está en el bucket (SEC-SESION: subir no pisa una que ya está).
+		const env = { IMAGES: { put, head: async () => null } } as unknown as Env;
 		const res = app.request(`https://api.test/v1/images/${ruta}`, { method: "PUT", body: cuerpo }, env);
 		return { res, put };
 	}

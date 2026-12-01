@@ -117,7 +117,9 @@ export const trabajadorCreateSchema = z
 export const trabajadorUpdateSchema = z
 	.object({
 		id_trabajador: idField("Falta el trabajador."),
-		id_usuario: idField("Falta el usuario."),
+		// SEC-SESION: el usuario es el de la ficha del trabajador del camino (con el de otro se editaba
+		// la ficha de uno y el usuario de otro). Lo que llegue se acepta y no se usa.
+		id_usuario: z.unknown().optional(),
 		id_rol: idField("Elige un rol."),
 		email: requiredString("Escribe el correo del trabajador."),
 		nombre: requiredString("Escribe el nombre del trabajador."),
@@ -226,9 +228,12 @@ export type TrabajadorCreateInput = Omit<
 
 export type TrabajadorUpdateInput = Omit<
 	ContractTrabajadorUpdateInput,
-	NullableTrabajadorUpdateFields | PiiSoloMain
+	NullableTrabajadorUpdateFields | PiiSoloMain | "id_usuario"
 > & {
 	[K in NullableTrabajadorUpdateFields]?: ContractTrabajadorUpdateInput[K] | null;
+} & {
+	/** SEC-SESION: llega (el DTO de la Main lo lleva) y no se usa: el usuario es el de la ficha del camino. */
+	id_usuario?: unknown;
 };
 
 export type CopySemanaInput = Required<ContractCopySemanaInput>;

@@ -2,12 +2,16 @@
 //
 // Los pedidos a proveedores desde la Handy (PED-HANDY): la página con su búsqueda, crear, editar un
 // borrador y enviarlo o cancelarlo. El correo al proveedor sale por `/v1/email/enviar-pedido`.
+//
+// SEC-SESION: todas piden `pedidos.gestionar` a la persona de la sesión, como sus comandos en la Main
+// (la marca va en el `use("*")`, delante de leer el cuerpo).
 
 import { Hono } from "hono";
 
 import type { Env } from "../../env";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as cmd from "./pedidos_proveedor.commands";
@@ -23,7 +27,7 @@ export const pedidosProveedorRoutes = new Hono<Ctx>();
 
 // AUD-27: lo que se busca (un proveedor, unas notas) va en el cuerpo, no en la URL.
 pedidosProveedorRoutes.use("/pagina", lecturaPorPost());
-pedidosProveedorRoutes.use("*", tenantAuth, alHub);
+pedidosProveedorRoutes.use("*", tenantAuth, alHub, conPermiso("pedidos.gestionar"));
 
 pedidosProveedorRoutes.post("/pagina", cuerpo(S.pedidosPaginaSchema), async (c) => {
 	// Desestructurado: `x.search` es, para el barrido de AUD-27, leer la query entera de una URL.

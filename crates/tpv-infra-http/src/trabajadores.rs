@@ -43,14 +43,16 @@ fn cuerpo_alta(data: TrabajadorNuevo) -> JsonValue {
 
 /// El cuerpo de la edición, con el mismo criterio que el alta (TRA-INC-02). `sin_pin` a `null`
 /// deja el que tenga (`COALESCE` en el worker).
+///
+/// SEC-SESION: sin `id_usuario`. La nube lo deduce del trabajador del camino: con él en el cuerpo,
+/// se editaba la ficha de un trabajador y el usuario (PIN, correo, rol) de otro.
 fn cuerpo_edicion(id_trabajador: &str, cambios: TrabajadorCambios) -> JsonValue {
     let TrabajadorCambios {
-        id_usuario, id_rol, email, nombre, apellido, estado, dni, telefono, puesto, iban,
+        id_usuario: _, id_rol, email, nombre, apellido, estado, dni, telefono, puesto, iban,
         numero_seguridad_social, fecha_inicio_contrato, fecha_fin_contrato, pin, sin_pin,
     } = cambios;
     json!({
         "id_trabajador": id_trabajador,
-        "id_usuario": id_usuario,
         "id_rol": id_rol,
         "email": email,
         "nombre": nombre,
@@ -224,5 +226,13 @@ mod tests {
         assert_eq!(cuerpo_edicion("t", edicion(Some(true)))["sin_pin"], json!(true));
         assert_eq!(cuerpo_edicion("t", edicion(Some(false)))["sin_pin"], json!(false));
         assert_eq!(cuerpo_edicion("t", edicion(None))["sin_pin"], JsonValue::Null);
+    }
+
+    /// SEC-SESION: el usuario del trabajador lo deduce la nube del camino; el cuerpo no lo lleva.
+    #[test]
+    fn la_edicion_no_lleva_el_usuario() {
+        let cuerpo = cuerpo_edicion("t", edicion(None));
+        assert!(cuerpo.get("id_usuario").is_none(), "{cuerpo}");
+        assert_eq!(cuerpo["id_trabajador"], json!("t"));
     }
 }

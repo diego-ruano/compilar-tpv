@@ -645,8 +645,9 @@ impl CloudClient {
         Self::de_pruebas_con(base_url, CredencialCompartida::default())
     }
 
-    /// Lo mismo, con la credencial de la sesión personal que se le dé (SEC-SESION).
-    fn de_pruebas_con(base_url: impl Into<String>, credencial: CredencialCompartida) -> Self {
+    /// Lo mismo, con la credencial de la sesión personal que se le dé (SEC-SESION). Lo usan también
+    /// los tests de los repositorios (`tests_actor_de_la_sesion`).
+    pub(crate) fn de_pruebas_con(base_url: impl Into<String>, credencial: CredencialCompartida) -> Self {
         let mut c = Self::con_http(base_url, std::env::temp_dir(), Self::http().no_proxy(), credencial).unwrap();
         c.firma_ficticia = true;
         c

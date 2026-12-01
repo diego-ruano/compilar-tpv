@@ -1,4 +1,9 @@
 //! Adaptador HTTP del repositorio de mesas/comandas/cocina (dominio `/v1/mesas` del worker).
+//!
+//! SEC-SESION: quién abre la comanda, quién añade la línea y quién cocina los pone la nube desde la
+//! sesión personal con la que sale la petición. El actor que pasa el puerto (el
+//! `id_trabajador_o_usuario` de la sesión de Rust, o el `id_usuario_cocinero`) lo necesita la Main,
+//! que escribe en su SQLite; aquí no viaja en el cuerpo, para que nadie firme a nombre de otro.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -18,6 +23,15 @@ use crate::CloudClient;
 /// Lo que dice una Handy que intenta cobrar: el mismo texto que el worker (`cobro_solo_en_main` en
 /// `lib/errorCodes.ts`), lo diga quien lo diga.
 pub(crate) const COBRO_SOLO_EN_MAIN: &str = "Los cobros sólo se hacen desde el TPV principal.";
+
+/// El cuerpo de abrir (o abrir o retomar) la comanda de una mesa. Se desestructura sin `..` para
+/// que un campo nuevo de `AbrirComandaData` no compile hasta decidir si viaja (TRA-INC-02).
+///
+/// SEC-SESION: `id_trabajador_o_usuario` es el actor, y lo pone la nube desde la sesión personal.
+fn cuerpo_para_abrir(data: AbrirComandaData) -> JsonValue {
+    let AbrirComandaData { id_mesa, id_trabajador_o_usuario: _, id_reserva } = data;
+    json!({ "id_mesa": id_mesa, "id_reserva": id_reserva })
+}
 
 pub struct HttpMesasRepository {
     client: Arc<CloudClient>,
@@ -64,12 +78,7 @@ impl MesasRepository for HttpMesasRepository {
     }
 
     async fn abrir_comanda(&self, data: AbrirComandaData) -> AppResult<Option<ComandaRow>> {
-        let body = json!({
-            "id_mesa": data.id_mesa,
-            "id_trabajador": data.id_trabajador_o_usuario,
-            "id_reserva": data.id_reserva,
-        });
-        self.client.post_json("/v1/mesas/comandas", &body).await
+        self.client.post_json("/v1/mesas/comandas", &cuerpo_para_abrir(data)).await
     }
 
     async fn abrir_o_retomar_comanda(
@@ -77,20 +86,18 @@ impl MesasRepository for HttpMesasRepository {
         data: AbrirComandaData,
     ) -> AppResult<Option<ComandaConLineasOut>> {
         // Un viaje: antes eran la abierta, abrirla o ponerle el trabajador, y las líneas.
-        let body = json!({
-            "id_mesa": data.id_mesa,
-            "id_trabajador": data.id_trabajador_o_usuario,
-            "id_reserva": data.id_reserva,
-        });
-        self.client.post_json("/v1/mesas/comandas/abrir-o-retomar", &body).await
+        self.client
+            .post_json("/v1/mesas/comandas/abrir-o-retomar", &cuerpo_para_abrir(data))
+            .await
     }
 
+    /// SEC-SESION: el trabajador que se pone es el de la sesión personal (lo pone la nube).
     async fn comanda_set_trabajador_if_null(
         &self,
         id_comanda: &str,
-        id_trab_o_usuario: Option<String>,
+        _id_trab_o_usuario: Option<String>,
     ) -> AppResult<bool> {
-        let body = json!({ "id_comanda": id_comanda, "id_trabajador": id_trab_o_usuario });
+        let body = json!({ "id_comanda": id_comanda });
         self.client
             .put_json("/v1/mesas/comandas/trabajador-if-null", &body)
             .await
@@ -109,18 +116,18 @@ impl MesasRepository for HttpMesasRepository {
             .await
     }
 
+    /// SEC-SESION: quien añade la línea es la persona de la sesión personal (lo pone la nube).
     async fn add_linea_comanda(
         &self,
         id_comanda: &str,
         id_producto: &str,
         cantidad: f64,
-        id_trab_o_usuario: Option<String>,
+        _id_trab_o_usuario: Option<String>,
     ) -> AppResult<Vec<MesaLineaComandaRow>> {
         let body = json!({
             "id_comanda": id_comanda,
             "id_producto": id_producto,
             "cantidad": cantidad,
-            "id_trabajador": id_trab_o_usuario,
         });
         let resp: JsonValue = self.client.post_json("/v1/mesas/lineas", &body).await?;
         // AUD-28: sin el texto de serde, que cita el valor que no encaja.
@@ -217,15 +224,15 @@ impl MesasRepository for HttpMesasRepository {
         self.client.get_json("/v1/mesas/kitchen/today-pending").await
     }
 
+    /// SEC-SESION: quien cocina es la persona de la sesión personal (lo pone la nube).
     async fn kitchen_set_line_state(
         &self,
         id_detalle: &str,
-        id_usuario_cocinero: &str,
+        _id_usuario_cocinero: &str,
         estado: tpv_domain::estados::EstadoCocina,
     ) -> AppResult<()> {
         let body = json!({
             "id_detalle": id_detalle,
-            "id_usuario_cocinero": id_usuario_cocinero,
             "estado": estado,
         });
         let _: JsonValue = self

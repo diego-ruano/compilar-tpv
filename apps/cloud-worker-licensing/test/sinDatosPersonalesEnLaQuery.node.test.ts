@@ -94,13 +94,11 @@ const modulos: Modulos = Object.fromEntries(
  * la ruta pasa a `post` con `cuerpo(schema)` y se declara con `lecturaPorPost(…)`.
  */
 const EN_LA_QUERY = new Set([
-	// identificadores
+	// identificadores (SEC-SESION: ni `usuario` ni `trabajador`: «lo mío» es de la sesión personal)
 	"categoria",
 	"categoria_top_id",
 	"categoria_worst_id",
 	"tenant",
-	"trabajador",
-	"usuario",
 	// fechas y horas
 	"desde",
 	"dia",

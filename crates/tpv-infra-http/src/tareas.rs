@@ -44,10 +44,11 @@ impl TareasRepository for HttpTareasRepository {
             .await
     }
 
-    async fn get_mis_tareas(&self, id_trabajador: &str) -> AppResult<Vec<MisTareasRow>> {
-        self.client
-            .get_query("/v1/tareas/mias", &[("trabajador", id_trabajador.to_string())])
-            .await
+    /// SEC-SESION: «las mías» son las del trabajador de la sesión personal con la que sale la
+    /// petición; la nube lo saca de ahí. El `id_trabajador` del puerto (lo usa la Main) no viaja: con
+    /// `?trabajador=` cualquier aparato leía las tareas de otro.
+    async fn get_mis_tareas(&self, _id_trabajador: &str) -> AppResult<Vec<MisTareasRow>> {
+        self.client.get_json("/v1/tareas/mias").await
     }
 
     async fn create_tarea(&self, data: TareaData, ids_trabajadores: Vec<String>) -> AppResult<bool> {
@@ -113,11 +114,12 @@ impl TareasRepository for HttpTareasRepository {
         Ok(res.borradas)
     }
 
-    async fn marcar_finalizada(&self, id_tarea: &str, id_trabajador: &str) -> AppResult<bool> {
-        let body = json!({ "id_trabajador": id_trabajador });
+    /// SEC-SESION: se finaliza la asignación del trabajador de la sesión personal, que pone la nube;
+    /// el `id_trabajador` del puerto (lo usa la Main) no viaja en el cuerpo.
+    async fn marcar_finalizada(&self, id_tarea: &str, _id_trabajador: &str) -> AppResult<bool> {
         let _: JsonValue = self
             .client
-            .post_json(&format!("/v1/tareas/{id_tarea}/finalizar"), &body)
+            .post_json(&format!("/v1/tareas/{id_tarea}/finalizar"), &json!({}))
             .await?;
         Ok(true)
     }

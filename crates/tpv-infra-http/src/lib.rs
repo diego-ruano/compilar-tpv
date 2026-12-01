@@ -45,3 +45,7 @@ pub mod websocket;
 
 #[cfg(test)]
 mod tests_sin_datos_en_la_url;
+
+// SEC-SESION: el actor y «lo mío» no viajan en lo que pide la Handy; los pone la nube.
+#[cfg(test)]
+mod tests_actor_de_la_sesion;

@@ -13,6 +13,8 @@ import { Hono } from "hono";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: la marca de la ruta, con la persona del doble; la de verdad, en `puertas.reservas.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** Las reservas de la prueba, por id: lo que leería la ruta en la base del negocio. */
 let filas: Record<string, { estado: string; origen: string }> = {};

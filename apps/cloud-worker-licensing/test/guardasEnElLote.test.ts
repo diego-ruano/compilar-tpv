@@ -15,7 +15,7 @@
 // lote, y que en el reintento de una escritura cuyo resultado no se guardó entero contestaban mal:
 // ahora lo decide una guarda, y la ruta no mira el resultado.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 
 import { cuerpoDeErrorConStatus } from "../src/lib/errorHttp";
@@ -25,10 +25,14 @@ import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 import { centralDePrueba } from "./helpers/central";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { enElHub } from "./helpers/hub";
+import { fijarPersona, restablecerSesionSuelta } from "./helpers/sesionSuelta";
 
 // Los routers van sueltos, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub, y su
 // escritura va al motor del TenantHub de cada caso.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: las marcas de las rutas, con la persona del doble (un Administrador); las puertas de
+// cada dominio, por la `app` entera, en `puertas.<dominio>.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 const TENANT = "t-sync30";
 
@@ -815,6 +819,11 @@ describe("SYNC-30 · ajustar las existencias de un lote o el stock suelto", () =
 	const suelto = (n: Negocio) => n.n("SELECT Stock_Suelto FROM Productos WHERE ID_Producto = 'cafe'");
 	const ajustes = (n: Negocio) => n.n("SELECT COUNT(*) FROM Movimientos_Stock WHERE Tipo = 'AJUSTE'");
 	const ok = { status: 200, json: { ok: true } };
+
+	// SEC-SESION: quien ajusta es la persona de la sesión (el `id_usuario` del cuerpo ya no se lee), y
+	// su movimiento la apunta: tiene que estar en la base.
+	beforeEach(() => fijarPersona({ idUsuario: "ana", idTrabajador: "trab-ana", rol: "Administrador", permisos: [] }));
+	afterEach(() => restablecerSesionSuelta());
 
 	// Antes la ruta miraba lo visto antes del lote: en el reintento de un ajuste que ya había entrado
 	// veía lo nuevo y contestaba `stock_cambiado`.

@@ -3,8 +3,8 @@
 // AUD-40 · Lo que va a una cabecera de los correos de la reserva web sale en una línea.
 //
 // El nombre del negocio llega al asunto y al remitente tal como está en la base, y ahí lo deja quien
-// escribe Business_Settings: una Handy por `PATCH /v1/configuracion/business` (la ruta no veta el rol)
-// o la Main, que sube su propio SQL por la réplica. Con un CR/LF dentro, el asunto salía partido y el
+// escribe Business_Settings: una Handy por `PATCH /v1/configuracion/business` (con la sesión de un
+// administrador, SEC-SESION) o la Main, que sube su propio SQL por la réplica. Con un CR/LF dentro, el asunto salía partido y el
 // negocio escribía cabeceras en correos de nuestro dominio a quien reservara en su web. Se limpia
 // donde se compone el correo, no al guardar: lo que la Main sube no pasa por ninguna validación.
 //
@@ -29,6 +29,10 @@ import { enElHub, ponerLaCentral } from "./helpers/hub";
 import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 import { sumarDias } from "../src/domains/reservas_web/disponibilidad";
 import { horaLocalEn } from "../src/domains/reservas_web/horaDelNegocio";
+
+// SEC-SESION: la persona de la Handy, la del doble (un administrador); la sesión de verdad se prueba por
+// la `app` entera (`puertas.configuracion.test.ts`).
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 // Lo que deja la autenticación real (token + prueba del equipo + licencia) para una Handy.
 vi.mock("../src/middleware/tenant", async (original) => ({

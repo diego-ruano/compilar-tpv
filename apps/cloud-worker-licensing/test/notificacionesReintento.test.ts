@@ -29,6 +29,9 @@ import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: quién toca la notificación es la persona de la sesión (el doble, con la que fija cada
+// petición); por la `app` entera, con la sesión de verdad, en `puertas.notificaciones.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 let dbActual: any = null;
 
@@ -49,6 +52,7 @@ vi.mock("../src/lib/tenantClient", async (original) => ({
 
 const { notificacionesRoutes } = await import("../src/domains/notificaciones/notificaciones.routes");
 const { buildApplyBatch } = await import("../src/durableObjects/tenantHub.lote");
+const { fijarPersona } = await import("./helpers/sesionSuelta");
 
 const app = new Hono();
 app.route("/v1/notificaciones", notificacionesRoutes);
@@ -92,7 +96,10 @@ function hubDePrueba(hub: any, sql: any, primera: Primera) {
 	};
 }
 
-async function pedir(ruta: string, cuerpo: unknown, env: unknown, op: string) {
+/** Pide `ruta` como la persona `quien` (la de la sesión): el cuerpo ya no dice quién (SEC-SESION). */
+async function pedir(ruta: string, quien: string, env: unknown, op: string) {
+	fijarPersona({ idUsuario: quien, idTrabajador: null, rol: quien === ADMIN ? "Administrador" : "Camarero", permisos: [] });
+	const cuerpo = {};
 	const res = await app.request(
 		ruta,
 		{
@@ -178,13 +185,13 @@ describe("AUD-26 · la papelera de la Handy: con el recuento, si se sabe; si no,
 				// Una clave con la forma de la de la Handy (16 a 64 caracteres, AUD-32).
 				const clave = `op-aud26-reintento-${accion}`;
 
-				const primero = await pedir(ruta, { id_usuario: ADMIN }, env, clave);
+				const primero = await pedir(ruta, ADMIN, env, clave);
 				expect(primero).toEqual({ status: 200, json: { ok: true } });
 				expect(estadoDe(sql)).toBe(queda);
 
 				// La primera respuesta no llegó y la Handy reenvía con la misma clave: el DO no vuelve a
 				// aplicarla y devuelve lo que guardó (`null` en un `exec`). Quedó como se pidió: ok.
-				const reenvio = await pedir(ruta, { id_usuario: ADMIN }, env, clave);
+				const reenvio = await pedir(ruta, ADMIN, env, clave);
 				expect(reenvio).toEqual({ status: 200, json: { ok: true } });
 				expect(estadoDe(sql)).toBe(queda);
 			});
@@ -193,7 +200,7 @@ describe("AUD-26 · la papelera de la Handy: con el recuento, si se sabe; si no,
 		it(`${accion}: lo que se sabe que no tocó ninguna fila contesta 404`, async () => {
 			await conHub(`aud26-ajena-${accion}`, partida, "respuesta", async (sql, env) => {
 				// El aviso es del rol Administrador: el camarero no lo toca, y el DO lo dice con un 0.
-				const r = await pedir(`/v1/notificaciones/aviso/${accion}`, { id_usuario: CAMARERO }, env, `op-aud26-ajena-${accion}`);
+				const r = await pedir(`/v1/notificaciones/aviso/${accion}`, CAMARERO, env, `op-aud26-ajena-${accion}`);
 				expect(r.status).toBe(404);
 				expect(r.json.error).toBe("notificacion_no_encontrada");
 				expect(estadoDe(sql)).toBe(partida);
@@ -209,7 +216,7 @@ describe("AUD-26 · la papelera de la Handy: con el recuento, si se sabe; si no,
 	] as const) {
 		it(`${accion} una ajena, contestada por el DO sin recuento, da 404`, async () => {
 			await conHub(`aud26-ajena-do-${accion}`, partida, "sin-recuento", async (sql, env) => {
-				const r = await pedir(`/v1/notificaciones/aviso/${accion}`, { id_usuario: CAMARERO }, env, `op-aud26-ajena-do-${accion}`);
+				const r = await pedir(`/v1/notificaciones/aviso/${accion}`, CAMARERO, env, `op-aud26-ajena-do-${accion}`);
 				expect(r.status).toBe(404);
 				expect(r.json.error).toBe("notificacion_no_encontrada");
 				expect(estadoDe(sql)).toBe(partida);
@@ -220,9 +227,9 @@ describe("AUD-26 · la papelera de la Handy: con el recuento, si se sabe; si no,
 			await conHub(`aud26-ajena-http-${accion}`, partida, "respuesta-perdida", async (sql, env) => {
 				const ruta = `/v1/notificaciones/aviso/${accion}`;
 				const clave = `op-aud26-ajena-http-${accion}`;
-				expect((await pedir(ruta, { id_usuario: CAMARERO }, env, clave)).status).toBe(500);
+				expect((await pedir(ruta, CAMARERO, env, clave)).status).toBe(500);
 
-				const r = await pedir(ruta, { id_usuario: CAMARERO }, env, clave);
+				const r = await pedir(ruta, CAMARERO, env, clave);
 				expect(r.status).toBe(404);
 				expect(r.json.error).toBe("notificacion_no_encontrada");
 				expect(estadoDe(sql)).toBe(partida);
@@ -232,7 +239,7 @@ describe("AUD-26 · la papelera de la Handy: con el recuento, si se sabe; si no,
 
 	it("eliminar contestado por el DO sin recuento: si ya no existe, ok (borrar es idempotente)", async () => {
 		await conHub("aud26-eliminar-do", "descartada", "sin-recuento", async (sql, env) => {
-			const r = await pedir("/v1/notificaciones/aviso/eliminar", { id_usuario: ADMIN }, env, "op-aud26-eliminar-do-propia");
+			const r = await pedir("/v1/notificaciones/aviso/eliminar", ADMIN, env, "op-aud26-eliminar-do-propia");
 			expect(r).toEqual({ status: 200, json: { ok: true } });
 			expect(estadoDe(sql)).toBe(null);
 		});

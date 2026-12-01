@@ -261,17 +261,32 @@ export function marcarFinalizada(
 	return {
 		commandName: "tareas_marcar_tarea_finalizada",
 		command: {
-			type: "tenantDb.exec",
+			type: "tenantDb.transaction",
 			payload: {
-				sql: `
-					UPDATE Tarea_Asignaciones
-					SET
-						Estado = 'FINALIZADA',
-						Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime'))
-					WHERE ID_Tarea = ?1
-						AND ID_Trabajador = ?2;
-				`,
-				args: [cloudPayload.id_tarea, cloudPayload.id_trabajador],
+				steps: [
+					{
+						// SEC-SESION (SYNC-30): que la tarea esté asignada a quien la finaliza se mira dentro
+						// del lote, no leyendo antes: entre la lectura y el lote pueden quitársela. Si no la
+						// tiene, `tarea_no_asignada`, como la Main (`MSG_TAREA_NO_ASIGNADA`). No se replica.
+						kind: "guard",
+						sql: "SELECT EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Tarea = ?1 AND ID_Trabajador = ?2);",
+						args: [cloudPayload.id_tarea, cloudPayload.id_trabajador],
+						error: "tarea_no_asignada",
+						status: 404,
+					},
+					{
+						kind: "execute",
+						sql: `
+							UPDATE Tarea_Asignaciones
+							SET
+								Estado = 'FINALIZADA',
+								Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime'))
+							WHERE ID_Tarea = ?1
+								AND ID_Trabajador = ?2;
+						`,
+						args: [cloudPayload.id_tarea, cloudPayload.id_trabajador],
+					},
+				],
 			},
 		},
 		cloudPayload,

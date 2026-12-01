@@ -68,6 +68,7 @@ import {
 	createCategoria,
 	createLote,
 	deleteProducto,
+	guardarProducto,
 	updateLote,
 	upsertProducto,
 } from "../src/domains/inventario/inventario.commands";
@@ -783,12 +784,10 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 			return;
 		}
 		case "inventario.upsert_producto": {
-			// La ruta mira si el producto existe: el stock suelto sólo cuenta al crearlo (RI-55).
-			const ex = await db.execute({
-				sql: "SELECT 1 FROM Productos WHERE ID_Producto=?1;",
-				args: [caso.entrada.id_producto ?? ""],
-			});
-			aplicar(hub, sql, upsertProducto(caso.entrada as any, ex.rows.length === 0, caso.entrada.id_usuario));
+			// SEC-SESION: como la ruta, sin leer si el producto existe (el stock suelto sólo cuenta al
+			// crearlo, RI-55, y lo deciden las condiciones de sus sentencias), con lo que puede el autor
+			// del caso, que es Administrador: los precios y las existencias.
+			aplicar(hub, sql, guardarProducto(caso.entrada as any, { idUsuario: caso.entrada.id_usuario, precios: true, recibir: true }));
 			return;
 		}
 		case "inventario.guardar_categoria_ingrediente": {
@@ -1251,16 +1250,97 @@ describe("guard de SQL replicable determinista (TRAB-08)", () => {
 // RI-70: una edición de catálogo sin permiso de precios conserva el valor actual,
 // aunque el formulario de la Handy siga mostrando un precio anterior.
 describe("edición de catálogo sin cambiar precios", () => {
-    it("no crea un producto borrado desde la lectura de una ficha sin permiso de precios", async () => {
-        await enElHub("catalogo-producto-borrado", async (hub: any) => {
-            const sql = hub.state.storage.sql;
-            crearEsquemaTenant(sql);
-            sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
-            aplicar(hub, sql, upsertProducto({id_producto:'p',id_categoria:'cat',nombre:'Editado',precio_venta:100,iva_percent:10,ids_alergenos:[]}, false, 'actor', true));
-            const filas = await clienteLocal(hub.state.storage).execute("SELECT ID_Producto FROM Productos WHERE ID_Producto='p'");
-            expect(filas.rows).toEqual([]);
-        });
-    });
+	// SEC-SESION: construido como la ruta, con quien no tiene `catalogo.precios` (sí `stock.recibir`).
+	const sinPrecios = { idUsuario: "actor", precios: false, recibir: true };
+	const ficha = { id_producto: "p", id_categoria: "cat", nombre: "Editado", precio_venta: 100, iva_percent: 10, ids_alergenos: [] };
+
+	/** Las sentencias replicadas, aplicadas como la Main: en una transacción, con las claves foráneas al COMMIT. */
+	function aplicarComoLaMain(hub: any, sql: any, sentencias: { sql: string; args: any[] }[]) {
+		hub.state.storage.transactionSync(() => {
+			sql.exec("PRAGMA defer_foreign_keys = ON;");
+			for (const st of sentencias) sql.exec(st.sql, ...(st.args ?? []));
+		});
+	}
+
+	it("no crea un producto borrado desde la lectura de una ficha sin permiso de precios", async () => {
+		await enElHub("catalogo-producto-borrado", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			crearEsquemaTenant(sql);
+			sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
+			// En la nube, la guarda del lote: darlo de alta es ponerle precio.
+			expect(() => aplicar(hub, sql, guardarProducto(ficha as any, sinPrecios))).toThrow(
+				expect.objectContaining({ code: "permiso_denegado" }),
+			);
+			const filas = await clienteLocal(hub.state.storage).execute("SELECT ID_Producto FROM Productos WHERE ID_Producto='p'");
+			expect(filas.rows).toEqual([]);
+		});
+	});
+
+	// Revisión 15 · Sin `catalogo.precios` la ruta sólo edita (la guarda exige que exista), así que nunca
+	// es un alta: no lleva el ALTA del suelto. Si lo llevara, la nube no lo insertaría (el producto existe),
+	// pero su sentencia se replica, y en una Main que ya ha borrado el producto (su borrado aún no ha
+	// subido) dejaba un movimiento sin producto: la clave foránea tumbaba el COMMIT y atascaba la bajada.
+	it("lo replicado de una edición con existencias, en una Main que ya ha borrado el producto, no deja nada", async () => {
+		const conSuelto = guardarProducto({ ...ficha, stock_suelto: 10 } as any, sinPrecios);
+		await enElHub("catalogo-sin-precios-replica", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			crearEsquemaTenant(sql);
+			sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
+			// La nube: el producto existe y se edita, sin tocar sus existencias.
+			sql.exec("INSERT INTO Productos (ID_Producto,ID_Categoria,Nombre,Precio_Venta,Stock_Suelto) VALUES ('p','cat','Anterior',200,3)");
+			aplicar(hub, sql, conSuelto);
+			const nube = await clienteLocal(hub.state.storage).execute(
+				"SELECT Nombre, Precio_Venta, Stock_Suelto, (SELECT COUNT(*) FROM Movimientos_Stock) AS movimientos FROM Productos WHERE ID_Producto='p'",
+			);
+			expect(nube.rows).toEqual([{ Nombre: "Editado", Precio_Venta: 200, Stock_Suelto: 3, movimientos: 0 }]);
+		});
+		await enElHub("catalogo-sin-precios-replica-main", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			crearEsquemaTenant(sql);
+			sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
+			// La Main, que ya lo ha borrado: lo replicado entra sin error y no crea nada.
+			expect(() => aplicarComoLaMain(hub, sql, buildApplyBatch(conSuelto.command as any).replicated)).not.toThrow();
+			const main = await clienteLocal(hub.state.storage).execute(
+				"SELECT (SELECT COUNT(*) FROM Productos) AS productos, (SELECT COUNT(*) FROM Movimientos_Stock) AS movimientos",
+			);
+			expect(main.rows).toEqual([{ productos: 0, movimientos: 0 }]);
+		});
+	});
+
+	// Revisión 16 · Lo mismo con los alérgenos y los ingredientes de la ficha: sin el producto, sus
+	// asociaciones replicadas no entran (antes, la clave foránea tumbaba el COMMIT de la Main).
+	it("lo replicado de una edición con alérgenos e ingredientes, en una Main que ya ha borrado el producto, no deja nada", async () => {
+		const conAsociaciones = guardarProducto(
+			{ ...ficha, ids_alergenos: ["al-prueba"], ids_ingredientes: ["tomate"] } as any,
+			sinPrecios,
+		);
+		const semilla = (sql: any) => {
+			crearEsquemaTenant(sql);
+			sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
+			sql.exec("INSERT INTO Alergenos (ID_Alergeno,Nombre) VALUES ('al-prueba','Alérgeno de prueba')");
+			sql.exec("INSERT INTO Categorias_Ingrediente (ID_Categoria_Ingrediente,Nombre) VALUES ('verdura','Verdura')");
+			sql.exec("INSERT INTO Ingredientes (ID_Ingrediente,ID_Categoria_Ingrediente,Nombre) VALUES ('tomate','verdura','Tomate')");
+		};
+		await enElHub("catalogo-asociaciones-nube", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			semilla(sql);
+			sql.exec("INSERT INTO Productos (ID_Producto,ID_Categoria,Nombre,Precio_Venta) VALUES ('p','cat','Anterior',200)");
+			aplicar(hub, sql, conAsociaciones);
+			const nube = await clienteLocal(hub.state.storage).execute(
+				"SELECT (SELECT COUNT(*) FROM Producto_Alergenos WHERE ID_Producto='p') AS alergenos, (SELECT COUNT(*) FROM Producto_Ingredientes WHERE ID_Producto='p') AS ingredientes",
+			);
+			expect(nube.rows).toEqual([{ alergenos: 1, ingredientes: 1 }]);
+		});
+		await enElHub("catalogo-asociaciones-main", async (hub: any) => {
+			const sql = hub.state.storage.sql;
+			semilla(sql);
+			expect(() => aplicarComoLaMain(hub, sql, buildApplyBatch(conAsociaciones.command as any).replicated)).not.toThrow();
+			const main = await clienteLocal(hub.state.storage).execute(
+				"SELECT (SELECT COUNT(*) FROM Productos) AS productos, (SELECT COUNT(*) FROM Producto_Alergenos) AS alergenos, (SELECT COUNT(*) FROM Producto_Ingredientes) AS ingredientes",
+			);
+			expect(main.rows).toEqual([{ productos: 0, alergenos: 0, ingredientes: 0 }]);
+		});
+	});
 
 	it("conserva precio e IVA al editar la ficha desde un formulario antiguo", async () => {
 		await enElHub("catalogo-sin-precios", async (hub: any) => {
@@ -1268,7 +1348,7 @@ describe("edición de catálogo sin cambiar precios", () => {
 			crearEsquemaTenant(sql);
 			sql.exec("INSERT INTO Categorias_Producto (ID_Categoria,Nombre) VALUES ('cat','Categoría')");
 			sql.exec("INSERT INTO Productos (ID_Producto,ID_Categoria,Nombre,Precio_Venta,IVA_Percent) VALUES ('p','cat','Anterior',200,21)");
-			aplicar(hub, sql, upsertProducto({ id_producto:'p',id_categoria:'cat',nombre:'Editado',precio_venta:100,iva_percent:10,ids_alergenos:[] }, false, 'actor', true));
+			aplicar(hub, sql, guardarProducto(ficha as any, sinPrecios));
 			const filas = await clienteLocal(hub.state.storage).execute("SELECT Nombre,Precio_Venta,IVA_Percent FROM Productos WHERE ID_Producto='p'");
 			expect(filas.rows).toEqual([{Nombre:'Editado',Precio_Venta:200,IVA_Percent:21}]);
 		});

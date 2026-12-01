@@ -77,15 +77,16 @@ export const idsSchema = z
 	.object({ ids: z.any().optional() })
 	.transform((v) => ({ ids: normalizeIds(v.ids) }));
 
+// SEC-SESION: quién abre el ticket lo pone la sesión (`actor(c)` en `venta_rapida.routes.ts`), nunca
+// el cuerpo. El `id_trabajador` que mande una Handy de antes se descarta, como cualquier clave que no
+// se declara.
 export const createComandaBarraSchema = z
 	.object({
 		id_comanda: optionalIdField,
-		id_trabajador: z.any().optional().nullable(),
 		get_or_create: z.boolean().optional().default(false),
 	})
 	.transform((v) => ({
 		id_comanda: v.id_comanda,
-		id_trabajador: optIdStr(v.id_trabajador),
 		get_or_create: Boolean(v.get_or_create),
 	}));
 
@@ -146,6 +147,8 @@ export type CreateComandaBarraInput = Omit<
 	id_trabajador: string | null;
 	get_or_create: boolean;
 };
+/** Lo que llega en el cuerpo: sin quién abre el ticket, que lo pone la sesión (SEC-SESION). */
+export type CreateComandaBarraCuerpo = Omit<CreateComandaBarraInput, "id_trabajador">;
 
 export type AddLineaInput = VrAddLineaComandaInput & {
 	id_detalle?: string;
@@ -184,7 +187,7 @@ export type CobrarFraccionadoInput = Omit<
 // Una línea por schema: comprueba en LAS DOS DIRECCIONES que las claves del zod y
 // las del DTO coinciden. Si en Rust se añade, quita o renombra un campo, este módulo
 // deja de compilar y el error nombra el campo. Ver `lib/typeGuards.ts`.
-type _GCreateComandaBarra = Assert<SameKeys<z.infer<typeof createComandaBarraSchema>, CreateComandaBarraInput>>;
+type _GCreateComandaBarra = Assert<SameKeys<z.infer<typeof createComandaBarraSchema>, CreateComandaBarraCuerpo>>;
 type _GAddLinea = Assert<SameKeys<z.infer<typeof addLineaSchema>, AddLineaInput>>;
 type _GRemoveLastLinea = Assert<SameKeys<z.infer<typeof removeLastLineaSchema>, RemoveLastLineaInput>>;
 type _GDeleteLinea = Assert<SameKeys<z.infer<typeof deleteLineaSchema>, DeleteLineaInput>>;

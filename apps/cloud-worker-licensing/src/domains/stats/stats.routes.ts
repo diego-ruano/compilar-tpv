@@ -1,10 +1,13 @@
 // src/domains/stats/stats.routes.ts
+//
+// SEC-SESION: todas piden `estadisticas.ver` a la persona de la sesión, como sus comandos en la Main.
 
 import { Hono } from "hono";
 
 import type { Env } from "../../env";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as q from "./stats.queries";
@@ -15,7 +18,7 @@ type Ctx = { Bindings: Env; Variables: TenantVars };
 
 export const statsRoutes = new Hono<Ctx>();
 
-statsRoutes.use("*", tenantAuth, alHub);
+statsRoutes.use("*", tenantAuth, alHub, conPermiso("estadisticas.ver"));
 
 function parseRange(raw: string | undefined) {
 	return rangeSchema.parse(raw || "hoy");

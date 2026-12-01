@@ -58,13 +58,14 @@ const NO_SON_REPOSITORIOS: &[&str] = &["client", "websocket", "sesion_personal"]
 /// **Antes de añadir un nombre aquí**: ¿puede llevar el nombre, el teléfono, el correo o el
 /// documento de alguien, una nota, o lo que se escribe en un buscador? Entonces no va en la query:
 /// va en el cuerpo, con `CloudClient::post_lectura`.
+///
+/// SEC-SESION: tampoco quién pide. «Lo mío» (`usuario`, `trabajador`) lo saca la nube de la sesión
+/// personal, nunca de la query: con ella, cualquier aparato leía lo de otra persona.
 const EN_LA_QUERY: &[&str] = &[
     // identificadores
     "categoria",
     "categoria_top_id",
     "categoria_worst_id",
-    "trabajador",
-    "usuario",
     // fechas
     "desde",
     "fecha_lunes",

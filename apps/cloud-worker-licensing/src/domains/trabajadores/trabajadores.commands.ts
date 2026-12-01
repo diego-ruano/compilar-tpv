@@ -134,6 +134,9 @@ function dejariaSinAdministrador(u: string, rol: string, estado: string): string
 /** Retirar o borrar al usuario `u` lo deja sin poder entrar: lo mismo que desactivarlo. */
 const quitarloDejariaSinAdministrador = (u: string) => dejariaSinAdministrador(u, "''", "'Inactivo'");
 
+/** SEC-SESION · El usuario de la ficha del trabajador `n` (un marcador), como expresión de SQL. */
+const usuarioDelTrabajador = (n: string) => `(SELECT t.ID_Usuario FROM Trabajadores t WHERE t.ID_Trabajador = ${n})`;
+
 /**
  * Lo deciden dos guardas, dentro del lote que escribe (SYNC-30), como la Main dentro de su
  * transacción:
@@ -145,6 +148,11 @@ const quitarloDejariaSinAdministrador = (u: string) => dejariaSinAdministrador(u
  *   edición cuyo recuento no se guardó llegaban a `null` y contestaba `ok` aunque la ficha se
  *   hubiera borrado. Con la guarda, el reintento de una que entró contesta lo guardado y el de una
  *   que no, se vuelve a decidir.
+ *
+ * SEC-SESION: el usuario que se edita (rol, estado, PIN) es el del trabajador del camino, sacado de su
+ * ficha dentro de cada sentencia (`usuarioDelTrabajador`), no el `id_usuario` del cuerpo, que se
+ * ignora: con el de otro se editaba la ficha de uno y el usuario de otro. El usuario de una ficha no
+ * cambia nunca, así que cada base que aplica la sentencia replicada llega al mismo.
  */
 export function updateTrabajador(
 	idTrabajador: string,
@@ -166,7 +174,8 @@ export function updateTrabajador(
 						Estado = ?5,
 						Sin_PIN = COALESCE(?6, Sin_PIN),
 						Password_Hash = ?7
-					WHERE ID_Usuario = ?8 AND NOT ${dejariaSinAdministrador("?8", "?1", "?5")};
+					WHERE ID_Usuario = ${usuarioDelTrabajador("?8")}
+						AND NOT ${dejariaSinAdministrador(usuarioDelTrabajador("?8"), "?1", "?5")};
 				`,
 				args: [
 					input.id_rol,
@@ -176,7 +185,7 @@ export function updateTrabajador(
 					input.estado,
 					valorSinPin,
 					passwordHash,
-					input.id_usuario,
+					idTrabajador,
 				],
 			}
 		: {
@@ -190,7 +199,8 @@ export function updateTrabajador(
 						Apellido = ?4,
 						Estado = ?5,
 						Sin_PIN = COALESCE(?6, Sin_PIN)
-					WHERE ID_Usuario = ?7 AND NOT ${dejariaSinAdministrador("?7", "?1", "?5")};
+					WHERE ID_Usuario = ${usuarioDelTrabajador("?7")}
+						AND NOT ${dejariaSinAdministrador(usuarioDelTrabajador("?7"), "?1", "?5")};
 				`,
 				args: [
 					input.id_rol,
@@ -199,9 +209,11 @@ export function updateTrabajador(
 					input.apellido,
 					input.estado,
 					valorSinPin,
-					input.id_usuario,
+					idTrabajador,
 				],
 			};
+	// Lo que se guarda para el reintento (`Request_Hash`) no lleva el usuario del cuerpo, que no se usa.
+	const { id_usuario: _ignorado, ...cambios } = input;
 
 	return {
 		commandName: "trabajadores_update",
@@ -211,8 +223,8 @@ export function updateTrabajador(
 				steps: [
 					{
 						kind: "guard",
-						sql: `SELECT NOT ${dejariaSinAdministrador("?1", "?2", "?3")};`,
-						args: [input.id_usuario, input.id_rol, input.estado],
+						sql: `SELECT NOT ${dejariaSinAdministrador(usuarioDelTrabajador("?1"), "?2", "?3")};`,
+						args: [idTrabajador, input.id_rol, input.estado],
 						error: "ultimo_administrador",
 						status: 409,
 					},
@@ -220,8 +232,9 @@ export function updateTrabajador(
 						kind: "guard",
 						// Una ficha eliminada con historia (`Archivado_En`) tampoco se edita: volver a ponerla
 						// «Activo» la devolvería al login. Como la Main.
-						sql: "SELECT EXISTS (SELECT 1 FROM Usuarios WHERE ID_Usuario = ?1 AND Archivado_En IS NULL) AND EXISTS (SELECT 1 FROM Trabajadores WHERE ID_Trabajador = ?2);",
-						args: [input.id_usuario, idTrabajador],
+						sql: `SELECT EXISTS (SELECT 1 FROM Trabajadores t JOIN Usuarios u ON u.ID_Usuario = t.ID_Usuario
+							WHERE t.ID_Trabajador = ?1 AND u.Archivado_En IS NULL);`,
+						args: [idTrabajador],
 						error: "trabajador_no_encontrado",
 						status: 404,
 					},
@@ -251,7 +264,7 @@ export function updateTrabajador(
 				],
 			},
 		},
-		cloudPayload: { ...sinPin(input), id_trabajador: idTrabajador },
+		cloudPayload: { ...sinPin(cambios), id_trabajador: idTrabajador },
 	};
 }
 

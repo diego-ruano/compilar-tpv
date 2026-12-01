@@ -20,7 +20,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { TxStep } from "../../src/durableObjects/tenantHub.types";
 import { wireToCode } from "../../src/lib/errorCodes";
 import { HubError } from "../../src/lib/errorHttp";
-import { ADMINISTRADOR, permite, type Actor } from "../../src/lib/permisos";
+import { ADMINISTRADOR, cumple, permite, type Actor, type Exigencia } from "../../src/lib/permisos";
 
 /** La persona que pone el doble si el test no fija otra. */
 export const PERSONA_DE_PRUEBA: Actor = {
@@ -99,6 +99,21 @@ export function sinSesion(_motivo: string, opciones: { sinEnlace?: boolean } = {
 		await next();
 	};
 }
+
+/** Como `conSesion`, con lo que exija la ruta para esa petición (sin el RPC al TenantHub). */
+export function conSesionFueraDelHub(exigencia: (c: Context) => Exigencia | null): MiddlewareHandler<any> {
+	return async (c, next) => {
+		const rechazo = identificar(c);
+		if (rechazo) return rechazo;
+		const a = c.get("actor") as Actor | undefined;
+		const pide = exigencia(c);
+		if (a && pide && !cumple(a, pide)) return rechazar(c, "permiso_denegado");
+		await next();
+	};
+}
+
+/** Lo que vuelve a mirar la guarda del lote; el doble no añade guardas (`guardasDeLaSesion`). */
+export function exigirAdemas(_c: Context, _codigo: string): void {}
 
 /** El enlace que el login le dice a la Handy: el del contexto, o su rechazo si el test lo da por vencido. */
 export async function releerElEnlace(c: Context): Promise<Response | null> {

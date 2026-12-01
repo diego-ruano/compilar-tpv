@@ -15,8 +15,6 @@ import type {
 	UpdateTareaInput as ContractUpdateTareaInput,
 } from "@tpv/contracts";
 
-const idStr = z.string().overwrite(recortar).min(1);
-
 function cleanOptional(v: unknown): string | null {
 	const t = recortar((v ?? "").toString());
 	return t.length ? t : null;
@@ -54,8 +52,12 @@ export const setAsignacionesTareaSchema = z.object({
 	ids_trabajadores: idsTrabajadores,
 });
 
+/**
+ * SEC-SESION: finalizar la propia no lleva a quién; el trabajador sale de la sesión personal. Lo que
+ * mande una Handy de antes se acepta y no se usa. Sin cuerpo, también vale (`cuerpoOpcional`).
+ */
 export const finalizarTareaSchema = z.object({
-	id_trabajador: idStr,
+	id_trabajador: z.unknown().optional(), // SEC-SESION: lo pone la sesión
 });
 
 type NullableTareaFields = "descripcion" | "fecha_limite";

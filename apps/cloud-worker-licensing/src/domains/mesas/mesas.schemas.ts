@@ -108,56 +108,33 @@ export const setReservaEstadoSchema = z.object({
 		.refine((s) => s === "ACTIVA" || s === "FINALIZADA", MSG_ESTADO_DESDE_LA_MESA),
 });
 
+// SEC-SESION: quién abre la comanda, quién se queda con ella y quién sirve la línea lo pone la sesión
+// (`actor(c)` en `mesas.routes.ts`), nunca el cuerpo. Estos schemas ya no leen `id_trabajador` ni
+// `id_usuario`: el que mande una Handy de antes se descarta, como cualquier clave que no se declara.
 export const abrirComandaSchema = z
 	.object({
 		id_mesa: idField("Falta la mesa."),
-		id_trabajador: z.any().optional().nullable(),
-		id_usuario: z.any().optional().nullable(),
 		id_reserva: z.any().optional().nullable(),
 	})
 	.transform((v) => ({
 		id_mesa: v.id_mesa,
-		id_trabajador_o_usuario:
-			optIdStr(v.id_trabajador) ?? optIdStr(v.id_usuario),
 		id_reserva: optIdStr(v.id_reserva),
 	}));
 
-export const setTrabajadorSchema = z
-	.object({
-		id_comanda: idField("Falta la comanda."),
-		id_usuario: z.any().optional().nullable(),
-		id_trabajador: z.any().optional().nullable(),
-	})
-	.transform((v) => ({
-		id_comanda: v.id_comanda,
-		id_trabajador_o_usuario:
-			optIdStr(v.id_trabajador) ?? optIdStr(v.id_usuario),
-	}));
+export const setTrabajadorSchema = z.object({
+	id_comanda: idField("Falta la comanda."),
+});
 
 export const setReservaSchema = z.object({
 	id_comanda: idField("Falta la comanda."),
 	id_reserva: idField("Falta la reserva."),
 });
 
-export const addLineaSchema = z
-	.object({
-		id_comanda: idField("Falta la comanda."),
-		id_producto: idField("Falta el producto."),
-		cantidad: z.coerce.number().positive("La cantidad tiene que ser mayor que cero."),
-		id_usuario: z.any().optional().nullable(),
-		id_trabajador: z.any().optional().nullable(),
-	})
-	// ARCH-03: se reconstruye el objeto en vez de esparcir `...v`, igual que hace
-	// `setTrabajadorSchema`. Con el spread, `id_usuario`/`id_trabajador` seguían en el
-	// resultado aunque `AddLineaInput` dice que desaparecen: el tipo declarado y lo que
-	// salía de verdad no coincidían. Nadie los leía, pero el drift-guard lo destapó.
-	.transform((v) => ({
-		id_comanda: v.id_comanda,
-		id_producto: v.id_producto,
-		cantidad: v.cantidad,
-		id_trabajador_o_usuario:
-			optIdStr(v.id_trabajador) ?? optIdStr(v.id_usuario),
-	}));
+export const addLineaSchema = z.object({
+	id_comanda: idField("Falta la comanda."),
+	id_producto: idField("Falta el producto."),
+	cantidad: z.coerce.number().positive("La cantidad tiene que ser mayor que cero."),
+});
 
 export const removeOneDetalleSchema = z.object({
 	id_comanda: idField("Falta la comanda."),
@@ -236,9 +213,10 @@ export const cobrarDetallesSchema = z
 		message: "Elige qué líneas se cobran.",
 	});
 
+// SEC-SESION: quién cocina la línea lo pone la sesión (`actor(c)`), no el cuerpo; el
+// `id_usuario_cocinero` que mande una Handy de antes se descarta.
 export const kitchenStateSchema = z.object({
 	id_detalle: idField("Falta la línea de la comanda."),
-	id_usuario_cocinero: idField("Falta quién cocina la línea."),
 	estado: zEstadoCocina,
 });
 
@@ -252,10 +230,16 @@ export const searchSchema = z.object({
 
 export type SaveLayoutInput = MesasSaveLayoutInput;
 
+/**
+ * Lo que reciben los constructores de comandos: `id_trabajador_o_usuario` es quien abre la comanda,
+ * se queda con ella o sirve la línea, y la ruta lo pone de la sesión (SEC-SESION). Los `*Cuerpo` son lo
+ * que llega en el cuerpo, sin él.
+ */
 export type AbrirComandaInput = Pick<MesasAbrirComandaInput, "id_mesa"> & {
 	id_trabajador_o_usuario: string | null;
 	id_reserva: string | null;
 };
+export type AbrirComandaCuerpo = Omit<AbrirComandaInput, "id_trabajador_o_usuario">;
 
 export type SetTrabajadorInput = Pick<
 	MesasComandaSetTrabajadorInput,
@@ -263,6 +247,7 @@ export type SetTrabajadorInput = Pick<
 > & {
 	id_trabajador_o_usuario: string | null;
 };
+export type SetTrabajadorCuerpo = Omit<SetTrabajadorInput, "id_trabajador_o_usuario">;
 
 /** INC-20261030-007: la reserva que llega pasa a la comanda abierta de su mesa. */
 export type SetReservaInput = Pick<MesasComandaSetReservaInput, "id_comanda" | "id_reserva">;
@@ -273,6 +258,7 @@ export type AddLineaInput = Pick<
 > & {
 	id_trabajador_o_usuario: string | null;
 };
+export type AddLineaCuerpo = Omit<AddLineaInput, "id_trabajador_o_usuario">;
 
 /**
  * FISCAL-02: el `destinatario` se declara porque está en el DTO de Rust, pero esta ruta **no lo
@@ -299,8 +285,8 @@ export type CobrarDetallesInput = Omit<
 // las del DTO coinciden. Si en Rust se añade, quita o renombra un campo, este módulo
 // deja de compilar y el error nombra el campo. Ver `lib/typeGuards.ts`.
 type _GSaveLayout = Assert<SameKeys<z.infer<typeof saveLayoutSchema>, SaveLayoutInput>>;
-type _GAbrirComanda = Assert<SameKeys<z.infer<typeof abrirComandaSchema>, AbrirComandaInput>>;
-type _GSetTrabajador = Assert<SameKeys<z.infer<typeof setTrabajadorSchema>, SetTrabajadorInput>>;
+type _GAbrirComanda = Assert<SameKeys<z.infer<typeof abrirComandaSchema>, AbrirComandaCuerpo>>;
+type _GSetTrabajador = Assert<SameKeys<z.infer<typeof setTrabajadorSchema>, SetTrabajadorCuerpo>>;
 type _GSetReserva = Assert<SameKeys<z.infer<typeof setReservaSchema>, SetReservaInput>>;
-type _GAddLinea = Assert<SameKeys<z.infer<typeof addLineaSchema>, AddLineaInput>>;
+type _GAddLinea = Assert<SameKeys<z.infer<typeof addLineaSchema>, AddLineaCuerpo>>;
 type _GCobrarDetalles = Assert<SameKeys<z.infer<typeof cobrarDetallesSchema>, CobrarDetallesInput>>;

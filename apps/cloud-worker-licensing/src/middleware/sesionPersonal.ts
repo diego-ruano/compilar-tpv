@@ -17,6 +17,9 @@
 //   · `sinSesion(motivo)`    la ruta no pide persona (antes del login, del aparato…). A una Handy le
 //                            exige el enlace igualmente; `{ sinEnlace: true }` sólo para cerrar la sesión,
 //                            la telemetría y los interruptores.
+//   · `conSesionFueraDelHub(exigencia)`  como `conSesion` con lo que exija la petición, para una ruta
+//                            que se queda en el Worker (borrar una imagen): la persona se le pregunta
+//                            al TenantHub por RPC (`autorizarPersona`).
 //
 // Las tres primeras sólo corren dentro del TenantHub (detrás de `tenantAuth, alHub`): fuera no hay
 // sesión que mirar, y rechazan. `sinSesion` vale también en el Worker. La Main (rol `tpv`) pasa por
@@ -30,13 +33,17 @@
 import type { Context, MiddlewareHandler } from "hono";
 
 import { huellaDelPin, type PinComprobado } from "../durableObjects/tenantHub.sesiones";
+import type { PersonaAutorizada } from "../durableObjects/tenantHub.rpc";
 import type { SqlScalar, TxStep } from "../durableObjects/tenantHub.types";
 import { wireToCode } from "../lib/errorCodes";
 import { HubError } from "../lib/errorHttp";
+import { hubDe } from "../lib/hub";
 import { hubLocal } from "../lib/hubLocal";
-import { ADMINISTRADOR, esPermisoConocido, permite, type Actor, type Exigencia } from "../lib/permisos";
+import { respuestaNoDisponible } from "../lib/noDisponible";
+import { ADMINISTRADOR, cumple, esPermisoConocido, permite, type Actor, type Exigencia } from "../lib/permisos";
 import { sesionCaducada } from "../lib/rechazosDeSesion";
 import { recortar } from "../lib/texto";
+import { capturarError } from "../observability/errors";
 import { sha256HexStr } from "../server/utils/crypto";
 import { exigirEnlace } from "./enlace";
 
@@ -148,6 +155,63 @@ export function sinSesion(motivo: string, opciones: { sinEnlace?: boolean } = {}
 		}
 		await next();
 	};
+}
+
+/**
+ * SEC-SESION (9.2) · La marca de una ruta que pide persona y se queda en el Worker, fuera del TenantHub
+ * (borrar una imagen: purga la caché del edge, que es del Worker). Como `conSesion`, con lo que exige la
+ * ruta para esa petición (`exigencia(c)`: una capacidad del catálogo, ser Administrador, o `null`, sólo
+ * la sesión), pero la persona se le pregunta al TenantHub del negocio por RPC (`autorizarPersona`), que
+ * contesta el actor o el mismo rechazo que las demás marcas. El enlace del aparato se mira antes, aquí.
+ * La Main pasa sin persona; cualquier otro rol, también uno que falte, se trata como una Handy.
+ *
+ * Si el TenantHub no puede atender, el 503 `external` de siempre (`hub_unavailable`, `hub_overloaded`),
+ * nunca un rechazo de la sesión. La persona queda en el contexto (`actor(c)`).
+ */
+export function conSesionFueraDelHub(exigencia: (c: Context) => Exigencia | null): MiddlewareHandler<any> {
+	return async (c, next) => {
+		if (c.get("rol") === "tpv") {
+			await next();
+			return;
+		}
+		const enlace = await rechazoDelEnlace(c);
+		if (enlace) return enlace;
+		const pide = exigencia(c);
+		const tenantId = c.get("tenantId");
+		// Dentro del TenantHub (no debería: la ruta no lleva `alHub`), como las demás marcas, sin RPC.
+		if (hubLocal(tenantId)) {
+			const rechazo = await identificar(c);
+			if (rechazo) return rechazo;
+			const persona = c.get("actor") as Actor | undefined;
+			if (!persona || (pide && !cumple(persona, pide))) return rechazar(c, "permiso_denegado");
+			await next();
+			return;
+		}
+		let r: PersonaAutorizada;
+		try {
+			r = await hubDe(c.env, tenantId).autorizarPersona(tenantId, c.get("deviceId"), c.req.header(CABECERA) ?? null, pide);
+		} catch (e) {
+			const fallo = (e ?? {}) as { overloaded?: unknown; retryable?: unknown };
+			// Lo que la plataforma no da por pasajero puede ser algo que arreglar: a Sentry.
+			if (fallo.overloaded !== true && fallo.retryable !== true) capturarError(e, "sesion.autorizar_persona");
+			return respuestaNoDisponible(c, fallo.overloaded === true);
+		}
+		if (!r.ok) return c.json({ ok: false, code: wireToCode(r.error, r.status), error: r.error }, r.status as 403);
+		c.set("actor", r.actor);
+		await next();
+	};
+}
+
+/**
+ * SEC-SESION · Para una ruta cuya exigencia depende de lo que llega (guardar la ficha de un producto:
+ * los precios, las existencias de un alta), lo que la ruta ha dado por bueno con los permisos de la
+ * persona: la guarda del lote (`guardasDeLaSesion`) volverá a mirar también `codigo`, como lo que pide
+ * su marca. Sin persona (la Main) no hace nada. Un código que no es del catálogo no se deja pedir.
+ */
+export function exigirAdemas(c: Context, codigo: string): void {
+	if (!esPermisoConocido(codigo)) throw new Error(`exigirAdemas: ${codigo} no es una capacidad del catálogo`);
+	if (!c.get("actor")) return;
+	exigir(c, { permiso: codigo });
 }
 
 /**

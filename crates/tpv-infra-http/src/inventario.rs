@@ -2,6 +2,12 @@
 //!
 //! `get_producto` no tiene endpoint propio: sale del detalle de producto (`GET /productos/:id`),
 //! que devuelve `{ producto, alergenos }`.
+//!
+//! SEC-SESION: quién da de alta o ajusta existencias lo pone la nube desde la sesión personal con
+//! la que sale la petición, y también decide con sus permisos lo que dependía de ellos al guardar
+//! un producto (conservar el precio sin `catalogo.precios`, dar de alta existencias sin
+//! `stock.recibir`). El actor y los permisos que pasa el puerto los necesita la Main, que escribe en
+//! su SQLite; aquí no viajan. El gate de Rust (`upsert_producto` en `tpv-application`) se queda.
 
 use std::sync::Arc;
 
@@ -170,15 +176,17 @@ impl InventarioRepository for HttpInventarioRepository {
         Ok(())
     }
 
-    async fn upsert_producto_autorizado(&self, actor: &str, p: ProductoUpsert, precios: bool, recibir: bool) -> AppResult<String> {
-        self.guardar_producto(actor,p,precios,recibir).await
+    /// SEC-SESION: el actor, `precios` y `recibir` salen de la sesión de Rust y los usa la Main; aquí
+    /// los decide la nube con la sesión personal (ver el comentario del módulo).
+    async fn upsert_producto_autorizado(&self, _actor: &str, p: ProductoUpsert, _precios: bool, _recibir: bool) -> AppResult<String> {
+        self.guardar_producto(p).await
     }
 
-    async fn create_lote(&self, id_usuario: &str, lote: LoteNuevo) -> AppResult<()> {
+    /// SEC-SESION: quién da de alta el lote lo pone la nube desde la sesión personal.
+    async fn create_lote(&self, _id_usuario: &str, lote: LoteNuevo) -> AppResult<()> {
         let generado = lote.id.is_none().then_some("id_lote");
         let id_lote = lote.id.clone().unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         let body = json!({
-            "id_usuario": id_usuario,
             "id_lote": id_lote,
             "id_producto": lote.id_producto,
             "codigo_lote": lote.codigo_lote,
@@ -219,9 +227,9 @@ impl InventarioRepository for HttpInventarioRepository {
         Ok(())
     }
 
-    async fn ajustar_lote(&self, id_usuario: &str, ajuste: AjusteLote) -> AppResult<()> {
+    /// SEC-SESION: quién ajusta lo pone la nube desde la sesión personal.
+    async fn ajustar_lote(&self, _id_usuario: &str, ajuste: AjusteLote) -> AppResult<()> {
         let body = json!({
-            "id_usuario": id_usuario,
             "stock_visto": ajuste.stock_visto,
             "stock_nuevo": ajuste.stock_nuevo,
             "motivo": ajuste.motivo,
@@ -233,9 +241,9 @@ impl InventarioRepository for HttpInventarioRepository {
         Ok(())
     }
 
-    async fn ajustar_stock_suelto(&self, id_usuario: &str, ajuste: AjusteSuelto) -> AppResult<()> {
+    /// SEC-SESION: quién ajusta lo pone la nube desde la sesión personal.
+    async fn ajustar_stock_suelto(&self, _id_usuario: &str, ajuste: AjusteSuelto) -> AppResult<()> {
         let body = json!({
-            "id_usuario": id_usuario,
             "stock_visto": ajuste.stock_visto,
             "stock_nuevo": ajuste.stock_nuevo,
             "motivo": ajuste.motivo,
@@ -252,15 +260,18 @@ impl InventarioRepository for HttpInventarioRepository {
 }
 
 impl HttpInventarioRepository {
-    async fn guardar_producto(&self, id_usuario: &str, producto: ProductoUpsert, precios: bool, recibir: bool) -> AppResult<String> {
+    /// SEC-SESION: sin `id_usuario` ni `conservar_precio`, y con el `stock_suelto` que trae el
+    /// producto: la nube conserva el precio si la persona de la sesión no tiene `catalogo.precios`, y
+    /// rechaza un alta sin los permisos que pide (`catalogo.precios`, y `stock.recibir` si trae
+    /// existencias), dentro del lote. Antes lo decidía este adaptador con los permisos de Rust, y
+    /// una Handy manipulada podía mandar lo que quisiera.
+    async fn guardar_producto(&self, producto: ProductoUpsert) -> AppResult<String> {
         let generado = producto.id.is_none().then_some("id_producto");
         let id_producto = producto
             .id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         let body = json!({
-            "id_usuario": id_usuario,
-            "conservar_precio": !precios,
             "id_producto": id_producto,
             "id_categoria": producto.id_categoria,
             "id_proveedor": producto.id_proveedor,
@@ -272,8 +283,7 @@ impl HttpInventarioRepository {
             "ruta_imagen": producto.ruta_imagen,
             "cantidad_pedido_esperada": producto.cantidad_pedido_esperada,
             "iva_percent": producto.iva_percent,
-            // Sin capacidad de recepción tampoco se introduce stock si desapareció el producto.
-            "stock_suelto": if recibir { producto.stock_suelto } else { None },
+            "stock_suelto": producto.stock_suelto,
             "ids_alergenos": producto.ids_alergenos,
             "ids_ingredientes": producto.ids_ingredientes,
         });

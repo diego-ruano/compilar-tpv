@@ -119,8 +119,9 @@ function fechasDeLote(
 	}
 }
 
-// RI-28: contexto del adaptador Rust; la sesión personal del Worker está aplazada.
-export const autorStockSchema = z.string().overwrite(recortar).min(1);
+// SEC-SESION: ningún cuerpo de inventario lleva ya quién escribe (`id_usuario`): el autor de un alta o
+// de un ajuste de existencias es la persona de la sesión personal (`actor(c)` en la ruta). Lo que mande
+// de más una Handy de antes, el cuerpo lo descarta sin leerlo.
 
 // AUD-36: las notas de un lote, con un máximo, como en la Main.
 const notasDeLote = optStr.refine(cabeEnTextoLibre, MSG_TEXTO_DEMASIADO_LARGO);
@@ -138,11 +139,9 @@ const createLoteCampos = z.object({
 	notas: notasDeLote,
 });
 
-// El cuerpo entero de la ruta, autor incluido: un schema con reglas entre campos ya no se puede
-// ampliar con `.extend()` sin perderlas, así que se compone aquí y no en la ruta.
-export const createLoteSchema = createLoteCampos
-	.extend({ id_usuario: autorStockSchema })
-	.superRefine(fechasDeLote);
+// El cuerpo entero de la ruta: un schema con reglas entre campos ya no se puede ampliar con
+// `.extend()` sin perderlas, así que se compone aquí y no en la ruta.
+export const createLoteSchema = createLoteCampos.superRefine(fechasDeLote);
 
 const updateLoteCampos = z.object({
 	id_lote: idCon("Falta el lote."),
@@ -199,6 +198,14 @@ export type UpsertProductoInput = Omit<
 	iva_percent?: number | null;
 	ids_ingredientes?: string[] | null;
 };
+
+/**
+ * SEC-SESION · Si la ficha de un producto trae existencias (lo que pide `stock.recibir` en un alta): como
+ * la Main (`guardar_producto`), el valor que llega, sin redondear.
+ */
+export function traeExistencias(input: UpsertProductoInput): boolean {
+	return input.stock_suelto != null && input.stock_suelto !== 0;
+}
 
 
 export type CreateLoteInput = Omit<

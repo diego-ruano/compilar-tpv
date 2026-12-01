@@ -13,6 +13,7 @@ import { redondearCantidad } from "../../lib/cantidad";
 import { recortar } from "../../lib/texto";
 import { nuevoId } from "../../lib/ids";
 import type { ApplyCommand } from "../../lib/hub";
+import { traeExistencias } from "./inventario.schemas";
 import type {
 	UpsertCategoriaInput,
 	UpsertProductoInput,
@@ -120,9 +121,9 @@ const SQL_ALTA_DEL_LOTE = `
 `;
 
 // RI-55: el movimiento del stock suelto de un producto nuevo (sin lote). AUD-20: igual que el del
-// lote, delante del alta y sólo si el producto no existe. `esNuevo` lo decide la ruta leyendo fuera
-// del lote (SYNC-30): dos altas del mismo id a la vez llegan las dos como nuevas, y la segunda es un
-// DO UPDATE que no toca el suelto. Espejo de `guardar_producto` en la Main.
+// lote, delante del alta y sólo si el producto no existe. Dos altas del mismo id a la vez llegan las
+// dos como nuevas, y la segunda es un DO UPDATE que no toca el suelto. Espejo de `guardar_producto` en
+// la Main.
 const SQL_ALTA_DEL_SUELTO = `
 	INSERT INTO Movimientos_Stock
 		(ID_Movimiento, ID_Producto, Tipo, Delta, Stock_Resultante, Motivo, ID_Usuario, Fecha)
@@ -131,7 +132,8 @@ const SQL_ALTA_DEL_SUELTO = `
 `;
 
 /** Las sentencias que dejan a un producto con exactamente estos ingredientes (ids ya normalizados).
- *  Espejo de `sql_ingredientes_del_producto`. `idProducto` puede ser una referencia del lote. */
+ *  Espejo de `sql_ingredientes_del_producto`. `idProducto` puede ser una referencia del lote. Sólo si
+ *  el producto existe (Revisión 16, como los alérgenos en `upsertProducto`). */
 function pasosIngredientesDelProducto(idProducto: unknown, ids: string[]): any[] {
 	const pasos: any[] = [
 		{ kind: "execute", sql: "DELETE FROM Producto_Ingredientes WHERE ID_Producto = ?1;", args: [idProducto] },
@@ -142,6 +144,7 @@ function pasosIngredientesDelProducto(idProducto: unknown, ids: string[]): any[]
 			sql: `INSERT INTO Producto_Ingredientes (ID_Producto, ID_Ingrediente)
 				SELECT ?1, value FROM json_each(?2)
 				WHERE value IN (SELECT ID_Ingrediente FROM Ingredientes)
+				  AND EXISTS (SELECT 1 FROM Productos WHERE ID_Producto = ?1)
 				ON CONFLICT DO NOTHING;`,
 			args: [idProducto, JSON.stringify(ids)],
 		});
@@ -190,12 +193,36 @@ export function createCategoria(input: UpsertCategoriaInput): BuiltCommand {
 }
 
 // RI-55: el stock suelto sólo se escribe al CREAR el producto, con su movimiento de alta; editando
-// la ficha se ignora (el formulario lo reescribía sin rastro). `esNuevo` lo decide la ruta leyendo.
-// Se cambia con `ajustarStockSuelto`.
-export function upsertProducto(input: UpsertProductoInput, esNuevo: boolean, idUsuario: string, conservarPrecio = false): BuiltCommand {
+// la ficha se ignora (el formulario lo reescribía sin rastro). Se cambia con `ajustarStockSuelto`.
+// Con `esNuevo` a `false` ni se mandan; a `true` sirve también para uno que ya existe, porque las dos
+// sentencias del alta llevan su condición (el movimiento, `WHERE NOT EXISTS`; el producto, un
+// `ON CONFLICT` que no toca el suelto), aquí y en la Main: es lo que hace la ruta, que no lee antes,
+// salvo cuando sólo puede editar (`guardarProducto`).
+//
+// SEC-SESION · `soloSiExiste`: la persona de la sesión no puede dar de alta este producto (sin
+// `catalogo.precios`, o sin `stock.recibir` con existencias, lo decide la ruta con sus permisos), así
+// que la guarda del lote lo rechaza (`permiso_denegado`) si no existe ya; editándolo, entra.
+export function upsertProducto(
+	input: UpsertProductoInput,
+	esNuevo: boolean,
+	idUsuario: string,
+	conservarPrecio = false,
+	soloSiExiste = false,
+): BuiltCommand {
 	const stockSuelto = esNuevo ? cantidadONull(input.stock_suelto) : null;
 	const steps: any[] = [
 		idStep(input.id_producto),
+		...(soloSiExiste
+			? [
+					{
+						kind: "guard",
+						sql: "SELECT EXISTS (SELECT 1 FROM Productos WHERE ID_Producto = ?1);",
+						args: [REF_ID],
+						error: "permiso_denegado",
+						status: 403,
+					},
+				]
+			: []),
 		// AUD-20: delante del alta del producto, y sólo si no existe (ver `SQL_ALTA_DEL_SUELTO`).
 		...(stockSuelto == null
 			? []
@@ -232,7 +259,10 @@ export function upsertProducto(input: UpsertProductoInput, esNuevo: boolean, idU
 		},
 		...normalizeIds(input.ids_alergenos ?? []).map((idA) => ({
 			kind: "execute",
-			sql: "INSERT OR IGNORE INTO Producto_Alergenos (ID_Producto, ID_Alergeno) VALUES (?1, ?2);",
+			// Revisión 16: sólo si el producto existe. Sin `catalogo.precios` la ficha no lo da de alta
+			// (`SQL_UPSERT_SIN_PRECIOS`), y en una Main que ya lo ha borrado (su borrado aún no ha subido)
+			// la asociación replicada se quedaría sin producto y la clave foránea tumbaría el COMMIT.
+			sql: "INSERT OR IGNORE INTO Producto_Alergenos (ID_Producto, ID_Alergeno) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM Productos WHERE ID_Producto = ?1);",
 			args: [REF_ID, idA],
 		})),
 		// Sin la lista (una pantalla que no los enseña), los ingredientes se quedan como estaban.
@@ -245,6 +275,34 @@ export function upsertProducto(input: UpsertProductoInput, esNuevo: boolean, idU
 		command: { type: "tenantDb.transaction", payload: { steps, resultKey: "id" } },
 		cloudPayload: input,
 	};
+}
+
+/** SEC-SESION · Lo que puede, al guardar la ficha de un producto, la persona de la sesión. */
+type QuienGuardaElProducto = {
+	/** El autor del movimiento del alta del suelto. */
+	idUsuario: string;
+	/** Tiene `catalogo.precios`: pone el precio y el IVA, y puede dar de alta. */
+	precios: boolean;
+	/** Tiene `stock.recibir`: puede dar de alta con existencias. */
+	recibir: boolean;
+};
+
+/**
+ * SEC-SESION · El comando de guardar la ficha de un producto tal como lo construye la ruta
+ * (`POST /v1/inventario/productos`) con lo que puede la persona de la sesión, sin leer antes si existe:
+ *
+ *   · con `catalogo.precios` (y `stock.recibir` si trae existencias), la ficha entera, alta incluida;
+ *   · si no, sólo si el producto ya existe (`soloSiExiste`: la guarda del lote rechaza el alta) y,
+ *     sin `catalogo.precios`, conservando el precio y el IVA de la base (RI-70). Como nunca es un alta,
+ *     no lleva el ALTA del suelto ni sus existencias (Revisión 15): en la nube no insertaría nada, pero
+ *     se replica, y en una Main que ya ha borrado el producto (su borrado aún no ha subido) dejaba un
+ *     movimiento sin producto que tumbaba el COMMIT por la clave foránea y atascaba la bajada.
+ *
+ * El arnés de contratos lo construye por aquí, para comparar con la Main lo que de verdad manda la ruta.
+ */
+export function guardarProducto(input: UpsertProductoInput, quien: QuienGuardaElProducto): BuiltCommand {
+	const soloSiExiste = !quien.precios || (traeExistencias(input) && !quien.recibir);
+	return upsertProducto(input, !soloSiExiste, quien.idUsuario, !quien.precios, soloSiExiste);
 }
 
 // INV-05 / RI-54: quitar un producto del catálogo. Se ARCHIVA si tiene historia (líneas de comanda,

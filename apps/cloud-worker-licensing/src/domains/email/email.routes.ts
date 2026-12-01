@@ -31,6 +31,7 @@ import type { Env } from "../../env";
 import { alHub } from "../../lib/enElHub";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conPermiso } from "../../middleware/sesionPersonal";
 import { getDb } from "../../server/db";
 import type { Sql } from "../../lib/sql";
 import { cuerpo } from "../../lib/validacion";
@@ -75,7 +76,10 @@ const enviarPedidoSchema = z
 		path: ["lineas"],
 	});
 
-emailRoutes.post("/enviar-pedido", cuerpo(enviarPedidoSchema), async (c) => {
+// SEC-SESION: desde una Handy, la persona de la sesión con `pedidos.gestionar`, como el comando
+// `email_enviar_pedido` de la Main (la Handy lo manda por su cliente de la nube, con la sesión). La Main
+// pasa sin persona: también envía sus pedidos por aquí.
+emailRoutes.post("/enviar-pedido", conPermiso("pedidos.gestionar"), cuerpo(enviarPedidoSchema), async (c) => {
 	const { email_destino, notas, lineas, id_envio } = c.req.valid("json");
 	const tenantId = c.get("tenantId");
 	const deviceId = c.get("deviceId");

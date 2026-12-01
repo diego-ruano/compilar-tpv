@@ -263,6 +263,8 @@ export const MENSAJES: Readonly<Record<string, string>> = {
 	trabajador_inexistente: "Alguno de los trabajadores elegidos ya no existe. Actualiza la lista.",
 	// RI-63: el mismo texto que da la Main al editar una ficha que ya no está.
 	trabajador_no_encontrado: "Ese trabajador ya no existe. Actualiza la lista.",
+	// SEC-SESION: el mismo texto que da la Main (`MSG_ELIMINAR_PROPIA_FICHA`).
+	propia_ficha: "No puedes eliminar tu propia ficha. Pídeselo a otro administrador.",
 	comanda_has_paid_lines: "No se puede borrar: el ticket tiene líneas cobradas.",
 	no_valid_pending_details: "Esas líneas ya no están pendientes de cobro. Actualiza el ticket.",
 	invalid_or_paid_details: "Esas líneas ya no están pendientes de cobro. Actualiza la comanda.",
@@ -324,6 +326,8 @@ export const MENSAJES: Readonly<Record<string, string>> = {
 		"Las existencias han cambiado mientras las ajustabas. Revísalas y vuelve a ajustar.",
 	image_too_large: "La imagen es demasiado grande.",
 	empty_body: "La imagen está vacía.",
+	// SEC-SESION (9.2): subir no pisa una imagen que ya está con otros bytes (sería borrarla sin permiso).
+	imagen_ya_subida: "Ya hay otra imagen guardada con ese nombre. Vuelve a elegir la imagen en su ficha.",
 	idempotency_operation_processing:
 		"La operación anterior todavía se está guardando. Espera un momento y vuelve a intentarlo.",
 	clave_no_canjeable: "Esa clave no se puede añadir a este equipo.",

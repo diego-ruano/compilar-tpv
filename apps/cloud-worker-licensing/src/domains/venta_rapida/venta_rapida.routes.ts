@@ -1,4 +1,10 @@
 // src/domains/venta_rapida/venta_rapida.routes.ts
+//
+// SEC-SESION · Cada ruta lleva su marca (`middleware/sesionPersonal.ts`), la misma puerta que el gate
+// del comando de la Main que la usa (`commands/venta_rapida.rs`): todo, también las lecturas, pide
+// `servicio.vender`, y cobrar es de la Main (`soloLaMainCobra`). La Handy pide todo esto con alguien
+// dentro (la pantalla de la barra sólo se monta tras el login), nunca antes ni en segundo plano.
+// Quién abre un ticket sale de la sesión (`actor(c)`), no del cuerpo.
 
 import { Hono } from "hono";
 import * as z from "zod";
@@ -8,6 +14,7 @@ import { HubError } from "../../lib/hub";
 import { recortar } from "../../lib/texto";
 import { tenantQuery } from "../../lib/tenantClient";
 import { soloLaMainCobra, tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { actor, conPermiso } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as cmd from "./venta_rapida.commands";
@@ -45,18 +52,18 @@ function conflictStock(plan: any): never {
 	);
 }
 
-ventaRapidaRoutes.get("/categorias", async (c) =>
+ventaRapidaRoutes.get("/categorias", conPermiso("servicio.vender"), async (c) =>
 	c.json(await tenantQuery(c, (db) => q.categorias(db))),
 );
 
-ventaRapidaRoutes.post("/productos/search", cuerpo(S.searchProductosSchema), async (c) => {
+ventaRapidaRoutes.post("/productos/search", conPermiso("servicio.vender"), cuerpo(S.searchProductosSchema), async (c) => {
 	const { query, limit } = c.req.valid("json");
 	return c.json(
 		await tenantQuery(c, (db) => q.searchProductos(db, query, limit)),
 	);
 });
 
-ventaRapidaRoutes.get("/productos/:idCategoria", async (c) => {
+ventaRapidaRoutes.get("/productos/:idCategoria", conPermiso("servicio.vender"), async (c) => {
 	const id = parseId(c.req.param("idCategoria"));
 	if (id == null) return badRequest(c, "id_categoria_invalido");
 	return c.json(
@@ -66,18 +73,18 @@ ventaRapidaRoutes.get("/productos/:idCategoria", async (c) => {
 	);
 });
 
-ventaRapidaRoutes.get("/comandas", consulta(S.listComandasSchema), async (c) => {
+ventaRapidaRoutes.get("/comandas", conPermiso("servicio.vender"), consulta(S.listComandasSchema), async (c) => {
 	const { limit } = c.req.valid("query");
 	return c.json(await tenantQuery(c, (db) => q.listComandas(db, limit)));
 });
 
-ventaRapidaRoutes.get("/comandas/:id/lineas", async (c) => {
+ventaRapidaRoutes.get("/comandas/:id/lineas", conPermiso("servicio.vender"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_comanda_invalido");
 	return c.json(await tenantQuery(c, (db) => q.lineas(db, id)));
 });
 
-ventaRapidaRoutes.get("/comandas/:id/ticket-detalles", async (c) => {
+ventaRapidaRoutes.get("/comandas/:id/ticket-detalles", conPermiso("servicio.vender"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_comanda_invalido");
 	return c.json(
@@ -87,7 +94,7 @@ ventaRapidaRoutes.get("/comandas/:id/ticket-detalles", async (c) => {
 	);
 });
 
-ventaRapidaRoutes.post("/index-rows", cuerpo(S.idsSchema), async (c) => {
+ventaRapidaRoutes.post("/index-rows", conPermiso("servicio.vender"), cuerpo(S.idsSchema), async (c) => {
 	const datos = c.req.valid("json");
 	return c.json(
 		await tenantQuery(c, (db) =>
@@ -96,8 +103,11 @@ ventaRapidaRoutes.post("/index-rows", cuerpo(S.idsSchema), async (c) => {
 	);
 });
 
-ventaRapidaRoutes.post("/comandas/barra", cuerpo(S.createComandaBarraSchema), async (c) => {
-	const datos = c.req.valid("json");
+ventaRapidaRoutes.post("/comandas/barra", conPermiso("servicio.vender"), cuerpo(S.createComandaBarraSchema), async (c) => {
+	// SEC-SESION: el ticket lo abre la persona de la sesión, con su ficha de trabajador (la que pone la
+	// Main, `commands/venta_rapida.rs`), y la ruta la resuelve igual que antes.
+	const { idTrabajador } = actor(c);
+	const datos = { ...c.req.valid("json"), id_trabajador: idTrabajador };
 
 	if (datos.get_or_create) {
 		const existing = await tenantQuery(c, (db) =>
@@ -113,7 +123,7 @@ ventaRapidaRoutes.post("/comandas/barra", cuerpo(S.createComandaBarraSchema), as
 	return c.json({ ok: true, id_comanda: id });
 });
 
-ventaRapidaRoutes.post("/lineas", cuerpo(S.addLineaSchema), async (c) => {
+ventaRapidaRoutes.post("/lineas", conPermiso("servicio.vender"), cuerpo(S.addLineaSchema), async (c) => {
 	const entrada = c.req.valid("json");
 	// El tipo de IVA y el precio se resuelven aquí y viajan como literales: dentro del INSERT
 	// serían una subconsulta que la Main reevaluaría en otro estado. El precio vuelve en la
@@ -127,19 +137,19 @@ ventaRapidaRoutes.post("/lineas", cuerpo(S.addLineaSchema), async (c) => {
 	return c.json({ ok: true, id_detalle: id, precio_unitario: datos.precio });
 });
 
-ventaRapidaRoutes.post("/lineas/remove-last-unpaid", cuerpo(S.removeLastLineaSchema), async (c) => {
+ventaRapidaRoutes.post("/lineas/remove-last-unpaid", conPermiso("servicio.vender"), cuerpo(S.removeLastLineaSchema), async (c) => {
 	const datos = c.req.valid("json");
 	await apply(c, cmd.removeLastUnpaidLinea(datos));
 	return c.json({ ok: true });
 });
 
-ventaRapidaRoutes.post("/lineas/delete-if-unpaid", cuerpo(S.deleteLineaSchema), async (c) => {
+ventaRapidaRoutes.post("/lineas/delete-if-unpaid", conPermiso("servicio.vender"), cuerpo(S.deleteLineaSchema), async (c) => {
 	const datos = c.req.valid("json");
 	await apply(c, cmd.deleteLineaIfUnpaid(datos));
 	return c.json({ ok: true });
 });
 
-ventaRapidaRoutes.put("/lineas/nota", cuerpo(S.updateNotaSchema), async (c) => {
+ventaRapidaRoutes.put("/lineas/nota", conPermiso("servicio.vender"), cuerpo(S.updateNotaSchema), async (c) => {
 	const datos = c.req.valid("json");
 	await apply(c, cmd.updateNotaDetalle(datos));
 	return c.json({ ok: true });
@@ -155,7 +165,7 @@ ventaRapidaRoutes.post("/cobrar-fraccionado", soloLaMainCobra, cuerpo(S.cobrarFr
 	return c.json({ ok: true, id_pago: plan.id_pago });
 });
 
-ventaRapidaRoutes.post("/comandas/delete-if-safe", cuerpo(z.object({ id_comanda: z.coerce.string().overwrite(recortar).min(1) })), async (c) => {
+ventaRapidaRoutes.post("/comandas/delete-if-safe", conPermiso("servicio.vender"), cuerpo(z.object({ id_comanda: z.coerce.string().overwrite(recortar).min(1) })), async (c) => {
 	const datos = c.req.valid("json");
 	const hasPaid = await tenantQuery(c, (db) =>
 		q.hasPaidLines(db, datos.id_comanda),

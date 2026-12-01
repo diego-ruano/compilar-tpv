@@ -23,6 +23,8 @@ import { enElHub } from "./helpers/hub";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: con la persona de la sesión del doble (la puerta se prueba en `puertas.venta_rapida.test.ts`).
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** La base del tenant del caso en curso: la que lee la ruta antes de mandar el lote. */
 let nube: any = null;

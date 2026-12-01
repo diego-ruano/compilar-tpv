@@ -37,6 +37,8 @@ vi.mock("../src/observability/errors", async (importOriginal) => {
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: la marca de `/avisos`, con la persona del doble; la de verdad, en `puertas.reservas.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /**
  * La base del negocio de la prueba en curso (en el SQLite de la agenda), y lo que lleva el `env` de la

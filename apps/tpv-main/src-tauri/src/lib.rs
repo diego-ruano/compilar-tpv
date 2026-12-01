@@ -1304,7 +1304,8 @@ async fn save_image(app: AppHandle, state: State<'_, AppState>, args: SaveImageA
 /// Drena la cola de imágenes pendientes: por cada entrada, lee el fichero del disco y lo sube
 /// al bucket R2 (PUT firmado, según el modo del dispositivo). Las subidas confirmadas se quitan
 /// de la cola; si una falla (típicamente offline), se conserva y se reintenta en la próxima
-/// pasada. Es idempotente: subir dos veces la misma clave simplemente la sobrescribe.
+/// pasada. Es idempotente: subir dos veces la misma clave con los mismos bytes la deja como estaba
+/// (SEC-SESION: la nube no pisa una imagen que ya está; con otros bytes contesta 409 y se aparta).
 ///
 /// Tiene dos disparadores, con papeles distintos: el **evento** (el frontend lo llama tras guardar
 /// una imagen y al reconectar el WebSocket) cubre el caso fresco, y el **job `imagenes`** del

@@ -171,8 +171,11 @@ impl CuentasRepository for HttpCuentasRepository {
 
     /// Anular es cosa de la Main; el worker rechaza esta escritura desde una Handy. Se manda
     /// igualmente para que el "no" venga de donde el usuario no manda.
+    ///
+    /// SEC-SESION: sin `id_usuario`, como el resto de escrituras de la Handy: quién anula lo pondría
+    /// la nube desde la sesión personal, nunca el cuerpo.
     async fn anular_pago(&self, args: AnularPagoArgs) -> AppResult<AnulacionPagoDto> {
-        let body = json!({ "id_usuario": args.id_usuario, "motivo": args.motivo });
+        let body = json!({ "motivo": args.motivo });
         let id_pago = args.id_pago;
         let _: JsonValue = self
             .client

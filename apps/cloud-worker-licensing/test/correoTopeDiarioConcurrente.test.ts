@@ -21,6 +21,9 @@ import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: la persona de la sesión, sin el TenantHub ni la base central (lo que se cuenta aquí es lo
+// que pide el cupo). La marca de la ruta, por la `app` entera, en `puertas.email.test.ts`.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** La base del negocio de la prueba en curso (`tenantQuery`). */
 let base: any = null;

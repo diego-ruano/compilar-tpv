@@ -1,4 +1,3 @@
-import * as z from "zod";
 // src/domains/inventario/inventario.routes.ts
 //
 // Subrouter Hono del módulo de inventario. Se monta en /v1/inventario (index.ts).
@@ -9,12 +8,19 @@ import * as z from "zod";
 //   `applyViaHub`), que aplica en transacción con idempotencia por Op_Id (cabecera
 //   X-Idempotency-Key) y hace broadcast del cambio. Requieren que haya una Main conectada
 //   (si no, main_offline).
+//
+// SEC-SESION: cada ruta lleva la marca de quién la puede pedir desde una Handy (la de su comando en
+// la Main: las lecturas, la sesión; cada escritura, su capacidad del catálogo), y quien da de alta o
+// ajusta existencias sale de la sesión personal (`actor(c)`), nunca del cuerpo. Sólo las pide la Handy:
+// la Main escribe en su base.
 
 import { Hono } from "hono";
 
 import type { Env } from "../../env";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { actor, conPermiso, conSesion, exigirAdemas } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
+import { permite } from "../../lib/permisos";
 import { tenantQuery } from "../../lib/tenantClient";
 
 import * as q from "./inventario.queries";
@@ -67,16 +73,20 @@ function stockCambiado(c: any, actual: number | null) {
 
 // Aplica una escritura por el DO. Exige Op_Id (idempotencia).
 // ───────────────── LECTURAS ─────────────────
+//
+// SEC-SESION: en la Main no tienen gate (cualquiera con sesión mira el catálogo y las existencias);
+// la Handy las pide desde pantallas que sólo se ven con la sesión abierta (Inventario, Proveedores,
+// la ficha de un producto en Venta rápida) y desde el caso de uso de guardar un producto.
 
-inventarioRoutes.get("/categorias", async (c) =>
+inventarioRoutes.get("/categorias", conSesion(), async (c) =>
 	c.json(await tenantQuery(c, (db) => q.listCategorias(db))),
 );
 
-inventarioRoutes.get("/proveedores-mini", async (c) =>
+inventarioRoutes.get("/proveedores-mini", conSesion(), async (c) =>
 	c.json(await tenantQuery(c, (db) => q.listProveedoresMini(db))),
 );
 
-inventarioRoutes.get("/productos", async (c) => {
+inventarioRoutes.get("/productos", conSesion(), async (c) => {
 	const idCategoria = parseId(c.req.query("categoria"));
 	if (idCategoria == null) return badRequest(c, "id_categoria_invalido");
 	return c.json(
@@ -86,26 +96,26 @@ inventarioRoutes.get("/productos", async (c) => {
 	);
 });
 
-inventarioRoutes.get("/resumen", async (c) => {
+inventarioRoutes.get("/resumen", conSesion(), async (c) => {
 	const limit = Number(c.req.query("limit")) || 12;
 	return c.json(await tenantQuery(c, (db) => q.resumen(db, limit)));
 });
 
-inventarioRoutes.get("/alergenos", async (c) =>
+inventarioRoutes.get("/alergenos", conSesion(), async (c) =>
 	c.json(await tenantQuery(c, (db) => q.listAlergenos(db))),
 );
 
-inventarioRoutes.get("/ingredientes", async (c) =>
+inventarioRoutes.get("/ingredientes", conSesion(), async (c) =>
 	c.json(await tenantQuery(c, (db) => qi.catalogoIngredientes(db))),
 );
 
-inventarioRoutes.get("/productos/:id/ingredientes", async (c) => {
+inventarioRoutes.get("/productos/:id/ingredientes", conSesion(), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_producto_invalido");
 	return c.json(await tenantQuery(c, (db) => qi.ingredientesDeProducto(db, id)));
 });
 
-inventarioRoutes.get("/productos/:id/lotes", async (c) => {
+inventarioRoutes.get("/productos/:id/lotes", conSesion(), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_producto_invalido");
 	return c.json(
@@ -113,7 +123,7 @@ inventarioRoutes.get("/productos/:id/lotes", async (c) => {
 	);
 });
 
-inventarioRoutes.get("/productos/:id", async (c) => {
+inventarioRoutes.get("/productos/:id", conSesion(), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_producto_invalido");
 	return c.json(await tenantQuery(c, (db) => q.productDetail(db, id)));
@@ -123,37 +133,37 @@ inventarioRoutes.get("/productos/:id", async (c) => {
 
 // Ingredientes. Un nombre repetido o una categoría que ya no existe lo deciden las guardas del
 // comando, dentro del lote (SYNC-30).
-inventarioRoutes.post("/ingredientes/categorias", cuerpo(S.guardarCategoriaIngredienteSchema), async (c) => {
+inventarioRoutes.post("/ingredientes/categorias", conPermiso("catalogo.editar"), cuerpo(S.guardarCategoriaIngredienteSchema), async (c) => {
 	const id = await apply(c, cmdi.guardarCategoriaIngrediente(c.req.valid("json")));
 	return c.json({ id_categoria_ingrediente: id });
 });
 
-inventarioRoutes.delete("/ingredientes/categorias/:id", async (c) => {
+inventarioRoutes.delete("/ingredientes/categorias/:id", conPermiso("catalogo.editar"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_categoria_invalido");
 	await apply(c, cmdi.borrarCategoriaIngrediente(id));
 	return c.json({ ok: true });
 });
 
-inventarioRoutes.post("/ingredientes", cuerpo(S.guardarIngredienteSchema), async (c) => {
+inventarioRoutes.post("/ingredientes", conPermiso("catalogo.editar"), cuerpo(S.guardarIngredienteSchema), async (c) => {
 	const id = await apply(c, cmdi.guardarIngrediente(c.req.valid("json")));
 	return c.json({ id_ingrediente: id });
 });
 
-inventarioRoutes.delete("/ingredientes/:id", async (c) => {
+inventarioRoutes.delete("/ingredientes/:id", conPermiso("catalogo.editar"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_ingrediente_invalido");
 	await apply(c, cmdi.borrarIngrediente(id));
 	return c.json({ ok: true });
 });
 
-inventarioRoutes.post("/categorias", cuerpo(S.upsertCategoriaSchema), async (c) => {
+inventarioRoutes.post("/categorias", conPermiso("catalogo.editar"), cuerpo(S.upsertCategoriaSchema), async (c) => {
 	const datos = c.req.valid("json");
 	const id = await apply(c, cmd.createCategoria(datos));
 	return c.json({ id_categoria: id });
 });
 
-inventarioRoutes.delete("/categorias/:id", async (c) => {
+inventarioRoutes.delete("/categorias/:id", conPermiso("catalogo.borrar"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_categoria_invalido");
 	// Que ningún producto suyo esté en una comanda abierta lo decide la guarda del comando.
@@ -161,18 +171,34 @@ inventarioRoutes.delete("/categorias/:id", async (c) => {
 	return c.json({ ok: true });
 });
 
-inventarioRoutes.post("/productos", cuerpo(S.upsertProductoSchema.extend({ id_usuario: S.autorStockSchema, conservar_precio: z.boolean().optional() })), async (c) => {
+// SEC-SESION: lo que antes decidía el cliente con los permisos de Rust (mandaba `conservar_precio` y
+// quitaba las existencias de un alta sin `stock.recibir`) lo decide aquí la nube con los de la persona
+// de la sesión, y dentro del lote, sin leer antes (SYNC-30):
+//
+//   · con `catalogo.precios`, la ficha entera, y la guarda del lote vuelve a mirar que lo siga teniendo;
+//   · sin él, se conservan el precio y el IVA que hay en la base (RI-70), y un producto nuevo no entra
+//     (`permiso_denegado`): darlo de alta es ponerle precio;
+//   · con existencias (`stock_suelto` distinto de 0) en un alta, además `stock.recibir`: sin él, el
+//     alta no entra; con él, la guarda del lote lo vuelve a mirar. Editando, las existencias no se tocan
+//     (RI-55: van por el ajuste), así que no piden nada.
+//
+// Lo que manden de más una Handy de antes (`id_usuario`, `conservar_precio`) no se lee: el cuerpo lo
+// descarta, y el autor del alta del suelto es la persona de la sesión.
+inventarioRoutes.post("/productos", conPermiso("catalogo.editar"), cuerpo(S.upsertProductoSchema), async (c) => {
+	const persona = actor(c);
 	const datos = c.req.valid("json");
-	// RI-55: el stock suelto sólo cuenta al crear; por eso hay que saber si existe.
-	const esNuevo =
-		!datos.id_producto ||
-		(await tenantQuery(c, (db) => q.getProductoStockSuelto(db, datos.id_producto!))) === undefined;
-	if (datos.conservar_precio && esNuevo) return c.json({error:"permiso_denegado"},403);
-    const id = await apply(c, cmd.upsertProducto(datos, esNuevo, datos.id_usuario, datos.conservar_precio));
+	const precios = permite(persona.rol, persona.permisos, "catalogo.precios");
+	const recibir = permite(persona.rol, persona.permisos, "stock.recibir");
+	if (precios) exigirAdemas(c, "catalogo.precios");
+	if (S.traeExistencias(datos) && recibir) exigirAdemas(c, "stock.recibir");
+	// Sin leer si existe: las dos sentencias del alta llevan su condición (el movimiento del suelto,
+	// `WHERE NOT EXISTS`; el producto, `ON CONFLICT` sin tocar el suelto), así que con uno que ya existe
+	// no cambian sus existencias, aquí ni en la Main. Cómo se construye, en `guardarProducto`.
+	const id = await apply(c, cmd.guardarProducto(datos, { idUsuario: persona.idUsuario, precios, recibir }));
 	return c.json({ id_producto: id });
 });
 
-inventarioRoutes.delete("/productos/:id", async (c) => {
+inventarioRoutes.delete("/productos/:id", conPermiso("catalogo.borrar"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_producto_invalido");
 	// INV-05: sólo lo impide estar en una comanda abierta, y lo decide la guarda del comando dentro
@@ -182,13 +208,15 @@ inventarioRoutes.delete("/productos/:id", async (c) => {
 	return c.json({ ok: true });
 });
 
-inventarioRoutes.post("/lotes", cuerpo(S.createLoteSchema), async (c) => {
+// SEC-SESION: quien da de alta el lote (el autor de su movimiento) es la persona de la sesión.
+inventarioRoutes.post("/lotes", conPermiso("stock.recibir"), cuerpo(S.createLoteSchema), async (c) => {
+	const { idUsuario } = actor(c);
 	const datos = c.req.valid("json");
-	const id = await apply(c, cmd.createLote(datos, datos.id_usuario));
+	const id = await apply(c, cmd.createLote(datos, idUsuario));
 	return c.json({ id_lote: id });
 });
 
-inventarioRoutes.put("/lotes/:id", cuerpo(S.updateLoteSchema), async (c) => {
+inventarioRoutes.put("/lotes/:id", conPermiso("stock.editar_lotes"), cuerpo(S.updateLoteSchema), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_lote_invalido");
 	const datos = c.req.valid("json");
@@ -199,7 +227,9 @@ inventarioRoutes.put("/lotes/:id", cuerpo(S.updateLoteSchema), async (c) => {
 	return c.json({ ok: true });
 });
 
-inventarioRoutes.patch("/lotes/:id", cuerpo(S.ajusteLoteSchema.extend({ id_usuario: S.autorStockSchema })), async (c) => {
+// SEC-SESION: quien ajusta (el autor del movimiento) es la persona de la sesión, aquí y en el suelto.
+inventarioRoutes.patch("/lotes/:id", conPermiso("stock.ajustar"), cuerpo(S.ajusteLoteSchema), async (c) => {
+	const { idUsuario } = actor(c);
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_lote_invalido");
 	const datos = c.req.valid("json");
@@ -212,7 +242,7 @@ inventarioRoutes.patch("/lotes/:id", cuerpo(S.ajusteLoteSchema.extend({ id_usuar
 	// entró vería aquí lo nuevo y no lo visto, y contestaba `stock_cambiado`. El rechazo se cuenta con
 	// lo que hay ahora.
 	try {
-		await apply(c, cmd.ajustarLote(id, datos, datos.id_usuario));
+		await apply(c, cmd.ajustarLote(id, datos, idUsuario));
 	} catch (e) {
 		if (!esStockCambiado(e)) throw e;
 		const ahora = await tenantQuery(c, (db) => q.getLoteStock(db, id));
@@ -224,8 +254,10 @@ inventarioRoutes.patch("/lotes/:id", cuerpo(S.ajusteLoteSchema.extend({ id_usuar
 // RI-55: el stock suelto de un producto se ajusta aquí, con su movimiento, y no al guardar la ficha.
 inventarioRoutes.patch(
 	"/productos/:id/stock-suelto",
-	cuerpo(S.ajusteStockSueltoSchema.extend({ id_usuario: S.autorStockSchema })),
+	conPermiso("stock.ajustar"),
+	cuerpo(S.ajusteStockSueltoSchema),
 	async (c) => {
+		const { idUsuario } = actor(c);
 		const id = parseId(c.req.param("id"));
 		if (id == null) return badRequest(c, "id_producto_invalido");
 		const datos = c.req.valid("json");
@@ -236,7 +268,7 @@ inventarioRoutes.patch(
 			return c.json({ ok: true });
 		}
 		try {
-			await apply(c, cmd.ajustarStockSuelto(id, datos, datos.id_usuario));
+			await apply(c, cmd.ajustarStockSuelto(id, datos, idUsuario));
 		} catch (e) {
 			if (!esStockCambiado(e)) throw e;
 			const ahora = await tenantQuery(c, (db) => q.getProductoStockSuelto(db, id));

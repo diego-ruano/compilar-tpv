@@ -20,17 +20,28 @@
 //   - DELETE /*           → FIRMADO. Borra el objeto (reemplazo/limpieza) y purga su copia
 //                           cacheada en el edge (REV-20; ver la nota del handler sobre el alcance).
 //
+// SEC-SESION · Ninguna se ejecuta en el TenantHub (son de R2 y de la caché del edge), y cada una lleva
+// su marca:
+//   - PUT sin persona (`sinSesion`): la cola de imágenes de la Handy sube también después del logout
+//     (el permiso se pidió al guardarla, en `save_image`). Sí el enlace del aparato.
+//   - DELETE con persona (`conSesionFueraDelHub`, que le pregunta al TenantHub por RPC): la de la
+//     sesión, con el permiso de la carpeta, como `images_delete` en la Main.
+//   - POST /download sin persona (`sinSesion`): sólo la usa la Main, y lo que da ya es público por
+//     el GET.
+//
 // El bucket guarda también el PDF de las facturas, en `{tenant}/facturas/` (`domains/facturas/`).
 // Ninguna de estas rutas lo entrega, lo acepta ni lo borra: todas exigen una ruta con la forma de
 // `RUTA_DE_IMAGEN`, que empieza por `images/` y acaba en una extensión de imagen, y el GET público
 // además un negocio sin barras (`NEGOCIO_DEL_CAMINO`). Lo vigila `test/facturasEnElBucket.test.ts`.
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import * as z from "zod";
 
 import type { Env } from "../../env";
+import type { Exigencia } from "../../lib/permisos";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { conSesionFueraDelHub, sinSesion } from "../../middleware/sesionPersonal";
 import { cuerpoConIdentificador } from "../../lib/validacion";
 import { DEMASIADAS_PETICIONES, pasaElLimitador } from "../../lib/limitador";
 import { ipDeLaPeticion } from "../pairing/pairing.avisos";
@@ -209,7 +220,36 @@ function relPathFromUrl(url: string): string {
 	}
 }
 
-imagesRoutes.put("/*", bodyLimit({ maxSize: MAX_BYTES, onError: (c) => c.json({ error: "image_too_large" }, 413) }), tenantAuth, async (c) => {
+/** Los dos resúmenes MD5 son el mismo (el de R2 viene en `checksums.md5`). Sin el suyo, no se da por igual. */
+function mismoMd5(a: ArrayBuffer | undefined, b: ArrayBuffer): boolean {
+	if (!a || a.byteLength !== b.byteLength) return false;
+	const x = new Uint8Array(a);
+	const y = new Uint8Array(b);
+	return x.every((v, i) => v === y[i]);
+}
+
+/**
+ * SEC-SESION (9.2) · Lo que contesta subir a una clave que ya está en el bucket (`hay`): ok, sin
+ * reescribirla, si guarda esos mismos bytes (el reintento de una subida que ya entró); si guarda otros,
+ * o no se sabe cuáles, el 409.
+ */
+function yaSubida(c: Context, key: string, hay: R2Object | null, md5: ArrayBuffer): Response {
+	if (hay && mismoMd5(hay.checksums.md5, md5)) return c.json({ ok: true, key });
+	return c.json({ error: "imagen_ya_subida" }, 409);
+}
+
+// SEC-SESION: sin persona. La Handy sube su cola de imágenes en segundo plano (el job `imagenes`, que
+// corre siempre), también después del logout: quién podía guardarla se miró al encolarla. Al aparato
+// se le exige el enlace vigente: uno caducado se queda con su cola hasta que lo vuelvan a vincular.
+//
+// Por eso subir no cambia nunca una imagen que ya está: machacar sus bytes sería borrarla y poner otra
+// sin la puerta del DELETE (la persona y el permiso de la carpeta). `save_image` estrena un UUID en cada
+// imagen, así que lo único que vuelve a subir una clave es el reintento de la cola, con los mismos bytes:
+// ése contesta ok sin reescribir, y unos bytes distintos, 409 `imagen_ya_subida` (la cola de Rust la
+// aparta). Se mira antes si la clave está y, si no, la escritura sólo entra si sigue sin estar
+// (`If-None-Match: *`, en la misma operación de R2, como el PDF de las facturas): dos subidas a la vez
+// no se pisan.
+imagesRoutes.put("/*", bodyLimit({ maxSize: MAX_BYTES, onError: (c) => c.json({ error: "image_too_large" }, 413) }), tenantAuth, sinSesion("la cola de imágenes sube también después del logout"), async (c) => {
 	const relPath = relPathFromUrl(c.req.url);
 	if (!RUTA_DE_IMAGEN.test(relPath)) {
 		return c.json({ error: "bad_image_path" }, 400);
@@ -228,9 +268,16 @@ imagesRoutes.put("/*", bodyLimit({ maxSize: MAX_BYTES, onError: (c) => c.json({ 
 	// El tenant SIEMPRE sale del token (no del cliente): aislamiento por tenant garantizado.
 	const key = prefijoDelNegocio(c.get("tenantId")) + relPath;
 
-	await c.env.IMAGES.put(key, body, {
+	// SEC-SESION (9.2): nunca se pisa una imagen que ya está (ver arriba).
+	const md5 = await crypto.subtle.digest("MD5", body);
+	const hay = await c.env.IMAGES.head(key);
+	if (hay) return yaSubida(c, key, hay, md5);
+	const escrita = await c.env.IMAGES.put(key, body, {
 		httpMetadata: { contentType, cacheControl: CACHE_CONTROL },
+		onlyIf: new Headers({ "If-None-Match": "*" }),
 	});
+	// Otra subida la ha escrito entre medias.
+	if (!escrita) return yaSubida(c, key, await c.env.IMAGES.head(key), md5);
 
 	return c.json({ ok: true, key });
 });
@@ -241,9 +288,15 @@ imagesRoutes.put("/*", bodyLimit({ maxSize: MAX_BYTES, onError: (c) => c.json({ 
 // crearon en otra Handy (cuya fila ya le llegó por sync, pero cuyo binario solo vive en R2).
 // Es un POST firmado (no el GET público): el tenant sale del token, no del path, así la Main
 // no necesita conocer su propio tenant. El `rel_path` viaja en el cuerpo.
+//
+// SEC-SESION: sin persona. Sólo la pide la Main (`images_ensure_local`; la Handy pinta por el GET
+// público y no la llama), que no tiene sesión personal, y lo que entrega ya es público por el GET. Un
+// veto de la Main (`soloLaMainVigente`) costaría dos lecturas de la base central por cada imagen que
+// baja, sin cerrar nada. A una Handy le pide el enlace, como a todo lo suyo.
 imagesRoutes.post(
 	"/download",
 	tenantAuth,
+	sinSesion("sólo la Main baja imágenes, y lo que da ya es público por el GET"),
 	cuerpoConIdentificador(
 		z.object({
 			rel_path: z
@@ -278,7 +331,33 @@ function urlPublica(reqUrl: string, tenantId: string, relPath: string): string {
 	return u.toString();
 }
 
-imagesRoutes.delete("/*", tenantAuth, async (c) => {
+/**
+ * SEC-SESION (9.2) · Lo que pide borrar una imagen según su carpeta, como `exigir_permiso_de_carpeta`
+ * de la Main (`save_image`, `images_delete`): el logo, ser Administrador; los productos y las
+ * categorías, `catalogo.editar`; los proveedores, `proveedores.gestionar`; lo demás (los alérgenos, o
+ * una ruta que no es de imagen y la ruta rechazará), sólo la sesión.
+ */
+function exigenciaDeLaCarpeta(relPath: string): Exigencia | null {
+	switch (RUTA_DE_IMAGEN.exec(relPath)?.[1]) {
+		case "logo":
+			return { administrador: true };
+		case "productos":
+		case "categorias":
+			return { permiso: "catalogo.editar" };
+		case "proveedores":
+			return { permiso: "proveedores.gestionar" };
+		default:
+			return null;
+	}
+}
+
+/** Lo que exige el borrado de esta petición. */
+const exigenciaDelBorrado = (c: Context) => exigenciaDeLaCarpeta(relPathFromUrl(c.req.url));
+
+// SEC-SESION (9.2): borrar pide persona. Se queda en el Worker (purga la caché del edge), así que la
+// persona de la sesión y el permiso de la carpeta se le preguntan al TenantHub por RPC; la Main pasa
+// sin persona. La Handy lo manda por su cliente de la nube, con la sesión.
+imagesRoutes.delete("/*", tenantAuth, conSesionFueraDelHub(exigenciaDelBorrado), async (c) => {
 	const relPath = relPathFromUrl(c.req.url);
 	if (!RUTA_DE_IMAGEN.test(relPath)) {
 		return c.json({ error: "bad_image_path" }, 400);
