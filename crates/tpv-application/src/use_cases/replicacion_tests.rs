@@ -189,7 +189,7 @@ async fn tpv_server_post_json(
             self.cuerpos.lock().unwrap().push(body);
             self.responses.lock().unwrap().pop_front().ok_or_else(|| AppError::external("Respuesta no prevista"))
         }
-async fn pair_create(&self) -> AppResult<PairCreateResult> { panic!("Capacidad ajena a esta prueba") }
+async fn pair_create(&self, _: i64) -> AppResult<PairCreateResult> { panic!("Capacidad ajena a esta prueba") }
 async fn upload_image(
         &self,
         _mode: &str,

@@ -117,7 +117,7 @@ mod tests {
 
     /// Un host que no existe: si algo saliera a la red, el error sería de red, no el de la caja.
     fn repos() -> (HttpCuentasRepository, HttpCierreCajaRepository) {
-        let cliente = Arc::new(CloudClient::new("http://127.0.0.1:1", std::env::temp_dir()).unwrap());
+        let cliente = Arc::new(CloudClient::new("http://127.0.0.1:1", std::env::temp_dir(), Default::default()).unwrap());
         (HttpCuentasRepository::new(cliente.clone()), HttpCierreCajaRepository::new(cliente))
     }
 

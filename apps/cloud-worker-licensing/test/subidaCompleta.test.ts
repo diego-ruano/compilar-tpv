@@ -152,7 +152,7 @@ describe("DO-SUBIDA · la petición", () => {
 			// Una Handy no la ve nunca.
 			const h = new WebSocketPair();
 			hub.state.acceptWebSocket(h[1], ["handy-x"]);
-			h[1].serializeAttachment({ tenantId: t, deviceId: "handy-x", role: "handy", authed: false, pubkeyB64: null, challenge: { nonceB64: "n", expiresAtMs: Date.now() + 60_000 } });
+			h[1].serializeAttachment({ tenantId: t, deviceId: "handy-x", role: "handy", authed: false, pubkeyB64: null, challenge: { nonceB64: "n", expiresAtMs: Date.now() + 60_000 }, enlaceHastaMs: Date.now() + 8 * 60 * 60 * 1000 });
 			const deLaHandy: any[] = [];
 			h[0].accept();
 			h[0].addEventListener("message", (ev: MessageEvent) => {

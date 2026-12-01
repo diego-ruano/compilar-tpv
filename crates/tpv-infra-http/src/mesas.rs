@@ -250,7 +250,7 @@ mod tests_cobro_solo_en_la_main {
 
     /// Un host que no existe: si algo saliera a la red, el error sería de red, no el del cobro.
     fn cliente() -> Arc<CloudClient> {
-        Arc::new(CloudClient::new("http://127.0.0.1:1", std::env::temp_dir()).unwrap())
+        Arc::new(CloudClient::new("http://127.0.0.1:1", std::env::temp_dir(), Default::default()).unwrap())
     }
 
     #[tokio::test]

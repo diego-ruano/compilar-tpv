@@ -29,7 +29,9 @@ type Conexion = { cliente: WebSocket; servidor: WebSocket; recibidos: any[]; cie
 function conectar(hub: any, deviceId: string, role: "tpv" | "handy", autenticadaMs: number): Conexion {
 	const par = new WebSocketPair();
 	hub.state.acceptWebSocket(par[1], [deviceId]);
-	par[1].serializeAttachment({ tenantId: TENANT, deviceId, role, authed: true, autenticadaMs, pubkeyB64: null, challenge: null, recovering: false });
+	// SEC-SESION: la Handy, con el enlace de una recién vinculada.
+	const enlaceHastaMs = Date.now() + 8 * 60 * 60 * 1000;
+	par[1].serializeAttachment({ tenantId: TENANT, deviceId, role, authed: true, autenticadaMs, pubkeyB64: null, challenge: null, recovering: false, enlaceHastaMs });
 	const c: Conexion = { cliente: par[0], servidor: par[1], recibidos: [], cierre: null };
 	par[0].accept();
 	par[0].addEventListener("message", (ev: MessageEvent) => {
@@ -169,6 +171,7 @@ describe("una Main que no da señales de vida no autoriza a las Handy", () => {
 				pubkeyB64: null,
 				challenge: { nonceB64: "n", expiresAtMs: Date.now() + 60_000 },
 				recovering: false,
+				enlaceHastaMs: Date.now() + 8 * 60 * 60 * 1000,
 			});
 			const recibidos: any[] = [];
 			par[0].accept();

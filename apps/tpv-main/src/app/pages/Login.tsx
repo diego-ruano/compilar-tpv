@@ -19,7 +19,10 @@ import { useNavigate } from "react-router-dom";
 import { useBusinessSettings } from "../../shared/stores/useBusinessSettings";
 import { useToast } from "../../shared/toast";
 import { useAuth } from "../../shared/stores/useAuth";
+import { apuntarEnlace } from "../../shared/stores/useEnlaceHandy";
+import { useMainPresence } from "../../shared/stores/useMainPresence";
 import { useMode } from "../../shared/stores/useMode";
+import { apuntarUsuariosAlLlegar, usuariosDeAntes } from "../../features/login/usuariosDelLogin";
 import { tocaAlgunaTabla, useSyncSignal } from "../../shared/stores/useSyncSignal";
 import { Button, IconButton } from "../../shared/ui";
 
@@ -74,8 +77,10 @@ export default function Login() {
     const deviceMode = useMode((s) => s.mode);
     const { business_name } = useBusinessSettings();
 
-    const [users, setUsers] = useState<DbUser[]>([]);
-    const [loadingUsers, setLoadingUsers] = useState(true);
+    // SEC-SESION: al volver al login, la lista de antes ya pintada; se relee detrás.
+    const [usuariosPrevios] = useState(() => usuariosDeAntes(deviceMode, useMainPresence.getState().generacion));
+    const [users, setUsers] = useState<DbUser[]>(() => usuariosPrevios ?? []);
+    const [loadingUsers, setLoadingUsers] = useState(usuariosPrevios === null);
 
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -126,6 +131,9 @@ export default function Login() {
 
     const [punchStatus, setPunchStatus] = useState<PunchStatus | null>(null);
     const [loadingPunch, setLoadingPunch] = useState(false);
+    // SEC-SESION (9.8): la casilla del turno partido es de la pantalla hasta que la guarda un fichaje,
+    // que la lleva en su misma escritura y con el mismo PIN. `null`: la del servidor.
+    const [turnoLocal, setTurnoLocal] = useState<boolean | null>(null);
 
     const canType = Boolean(selectedUser) && !isSubmitting;
     // El teclado numérico; «Entrar» va aparte (`canEnter`).
@@ -140,7 +148,6 @@ export default function Login() {
         [punchStatus],
     );
 
-    const turnoPartido = punchStatus?.turno_partido === 1;
     // RI-05: con un turno de noche en curso, el estado es el de la jornada que empezó ayer. Lo dice
     // el backend con el «hoy» con el que eligió la jornada (AUT-INC-02): el reloj del dispositivo,
     // en otra zona o cerca de medianoche, decía «Jornada de ayer» de la de hoy.
@@ -151,21 +158,34 @@ export default function Login() {
     const hasEntrada2 = Boolean(p2?.entrada);
     const hasSalida2 = Boolean(p2?.salida);
 
+    // SEC-SESION (9.8): lo que se ve y se ficha sale del turno partido EFECTIVO: el de la pantalla si se
+    // ha tocado; si no, el del servidor. Con la segunda parte registrada manda el del servidor: no se
+    // puede quitar, y la casilla está bloqueada.
+    const turnoServidor = punchStatus?.turno_partido === 1;
+    const turnoPartido = hasEntrada2 || turnoLocal === null ? turnoServidor : turnoLocal;
+    const cambioDeTurno = turnoPartido !== turnoServidor;
+
     const fichajeCompleto =
         hasEntrada1 && hasSalida1 && (!turnoPartido || (hasEntrada2 && hasSalida2));
+    // Sin fichaje que lleve la casilla (marcó «Partido», fichó la salida y no vuelve), el botón la
+    // guarda sola, con el PIN.
+    const guardarTurno = cambioDeTurno && fichajeCompleto;
 
-    const ficharLabel = !hasEntrada1
-        ? "Fichar entrada"
-        : !hasSalida1
-            ? "Fichar salida"
-            : turnoPartido && !hasEntrada2
-                ? "Fichar entrada (2ª)"
-                : turnoPartido && !hasSalida2
-                    ? "Fichar salida (2ª)"
-                    : "Fichaje completado";
+    const ficharLabel = guardarTurno
+        ? "Guardar turno"
+        : !hasEntrada1
+            ? "Fichar entrada"
+            : !hasSalida1
+                ? "Fichar salida"
+                : turnoPartido && !hasEntrada2
+                    ? "Fichar entrada (2ª)"
+                    : turnoPartido && !hasSalida2
+                        ? "Fichar salida (2ª)"
+                        : "Fichaje completado";
 
     const ficharTone =
-        !hasEntrada1 ||
+        guardarTurno ||
+            !hasEntrada1 ||
             !hasSalida1 ||
             (turnoPartido && (!hasEntrada2 || !hasSalida2))
             ? ("action" as const)
@@ -174,7 +194,7 @@ export default function Login() {
     const pinOk = (sinPin || pin.length >= 4) && canType;
 
     const ficharDisabled =
-        !selectedUser || isSubmitting || loadingPunch || !pinOk || fichajeCompleto;
+        !selectedUser || isSubmitting || loadingPunch || !pinOk || (fichajeCompleto && !guardarTurno);
 
     const faltaSegundaEntrada = turnoPartido && hasSalida1 && !hasEntrada2;
     const canEnter = canType && !loadingPunch && hasEntrada1 && !faltaSegundaEntrada && pinOk;
@@ -192,9 +212,11 @@ export default function Login() {
 
     const cargarUsuarios = async () => {
         const turno = ++lecturaUsuariosRef.current;
+        const apuntar = apuntarUsuariosAlLlegar(useMode.getState().mode, useMainPresence.getState().generacion);
         const arr = (await commands.listLoginUsers()) ?? [];
         if (turno !== lecturaUsuariosRef.current) return;
         setUsers(arr);
+        apuntar(arr);
         // Quien ya no puede entrar (desactivado, eliminado) deja de estar seleccionado.
         const elegido = selectedUserIdRef.current;
         if (elegido && !arr.some((u) => u.id_usuario === elegido)) setSelectedUserId(null);
@@ -213,7 +235,7 @@ export default function Login() {
 
         void (async () => {
             try {
-                setLoadingUsers(true);
+                // Sin `setLoadingUsers(true)`: con la lista de antes en pantalla, se relee detrás.
                 await cargarUsuarios();
             } catch (e) {
                 toast.error("No se pudieron cargar los usuarios", toAppError(e).message);
@@ -247,10 +269,12 @@ export default function Login() {
 
     useEffect(() => {
         selectedUserIdRef.current = selectedUserId;
-        // Otro trabajador (o ninguno, con «Cambiar usuario»): ni su PIN ni el ojo abierto.
+        // Otro trabajador (o ninguno, con «Cambiar usuario»): ni su PIN ni el ojo abierto, ni la
+        // casilla del turno partido que hubiera tocado el anterior (SEC-SESION 9.8).
         olvidarPin();
         setIsSubmitting(false);
         setPunchStatus(null);
+        setTurnoLocal(null);
 
         if (!selectedUserId) return;
 
@@ -312,29 +336,21 @@ export default function Login() {
         setPin("");
     };
 
-    const handleTurnoPartidoToggle = async (checked: boolean) => {
-        if (!selectedUserId || accionEnCursoRef.current || loadingPunch || hasEntrada2) return;
-        accionEnCursoRef.current = true;
-        try {
-            setLoadingPunch(true);
-            // Sin fecha: el día lo pone el backend (la jornada en curso o la de hoy). La de
-            // `punchStatus` podía ser la de una jornada ya caducada: marcar «Partido» antes de fichar,
-            // pasada la medianoche, se guardaba en el día de ayer.
-            await commands.setTurnoPartidoHoy({
-                id_usuario: selectedUserId,
-                turno_partido: checked,
-            });
-            await releerEstado(selectedUserId);
-            toast.success(
-                "Turno actualizado",
-                checked ? "Marcado como turno partido." : "Turno partido desactivado.",
-            );
-        } catch (e) {
-            toast.error("No se pudo guardar turno partido", toAppError(e).message);
-        } finally {
-            accionEnCursoRef.current = false;
-            setLoadingPunch(false);
-        }
+    /**
+     * SEC-SESION (9.8): la casilla no se guarda al tocarla (eso no pedía PIN: cualquiera se la cambiaba a
+     * cualquiera). Se queda en la pantalla y la guarda el siguiente fichaje, en su misma escritura, o
+     * «Guardar turno» si no queda ninguno. Volver a dejarla como está en el servidor es no tocarla.
+     */
+    const handleTurnoPartidoToggle = (checked: boolean) => {
+        if (!selectedUserId || loadingPunch || isSubmitting || hasEntrada2) return;
+        setTurnoLocal(checked === turnoServidor ? null : checked);
+    };
+
+    /** Lo que contesta un fichaje manda sobre una relectura que viniera de camino, y ya lleva la casilla. */
+    const aplicarFichaje = (st: PunchStatus) => {
+        lecturaEstadoRef.current++;
+        setPunchStatus(st);
+        setTurnoLocal(null);
     };
 
     const handlePunch = async () => {
@@ -357,7 +373,7 @@ export default function Login() {
                         ? "salida"
                         : "entrada";
 
-        if (fichajeCompleto) {
+        if (fichajeCompleto && !guardarTurno) {
             toast.info("Fichaje completado", "Ya has completado tu fichaje hoy.");
             return;
         }
@@ -367,24 +383,31 @@ export default function Login() {
         setLoadingPunch(true);
 
         try {
+            // Sin fecha: el día lo pone el backend (hoy en una entrada; la jornada en curso en una
+            // salida o sin fichaje). La de `punchStatus` podía ser la de una jornada ya caducada.
             const st = await commands.punch({
                 id_usuario: selectedUserId!,
                 pin: currentPin,
-                tipo,
+                tipo: guardarTurno ? null : tipo,
+                turno_partido: cambioDeTurno ? turnoPartido : null,
             });
 
-            // Lo que contesta el fichaje manda sobre una relectura que viniera de camino.
-            lecturaEstadoRef.current++;
-            setPunchStatus(st);
-
+            aplicarFichaje(st);
             olvidarPin();
 
-            toast.success(
-                tipo === "entrada" ? "Entrada registrada" : "Salida registrada",
-                "Fichaje guardado correctamente.",
-            );
+            if (guardarTurno) {
+                toast.success(
+                    "Turno actualizado",
+                    turnoPartido ? "Marcado como turno partido." : "Turno partido desactivado.",
+                );
+            } else {
+                toast.success(
+                    tipo === "entrada" ? "Entrada registrada" : "Salida registrada",
+                    "Fichaje guardado correctamente.",
+                );
+            }
         } catch (e) {
-            toast.error("No se pudo fichar", toAppError(e).message);
+            toast.error(guardarTurno ? "No se pudo guardar el turno partido" : "No se pudo fichar", toAppError(e).message);
             // TRA-INC-04: un 409 suele ser que otro equipo ya ha fichado; sin releer, la pantalla
             // seguía ofreciendo el mismo botón.
             void releerEstado(selectedUserId!).catch(() => {});
@@ -412,6 +435,28 @@ export default function Login() {
         accionEnCursoRef.current = true;
         setIsSubmitting(true);
 
+        // SEC-SESION (9.8): una casilla tocada que ningún fichaje ha guardado se guarda antes de entrar,
+        // con el mismo PIN. Si no, se perdería al salir de esta pantalla, o el backend no dejaría entrar
+        // con la que tiene (en la pausa de una jornada partida que ya no lo es).
+        if (cambioDeTurno) {
+            try {
+                aplicarFichaje(
+                    await commands.punch({
+                        id_usuario: selectedUserId!,
+                        pin: currentPin,
+                        tipo: null,
+                        turno_partido: turnoPartido,
+                    }),
+                );
+            } catch (e) {
+                toast.error("No se pudo guardar el turno partido", toAppError(e).message);
+                void releerEstado(selectedUserId!).catch(() => {});
+                accionEnCursoRef.current = false;
+                setIsSubmitting(false);
+                return;
+            }
+        }
+
         try {
             const ok = await commands.loginUser({
                 id_usuario: selectedUserId!,
@@ -423,6 +468,8 @@ export default function Login() {
             }
             // Al volver al login (cerrar sesión), el PIN no sigue a la vista.
             olvidarPin();
+            // SEC-SESION: hasta cuándo trabaja esta Handy, para avisar antes (`AvisoEnlace`).
+            apuntarEnlace(ok.enlace_hasta_ms);
 
             // El setup inicial (cambiar PIN/email del admin) es responsabilidad de la MAIN.
             // En un Handy NO entramos al flujo de /setup: hacerlo provoca un bucle de
@@ -517,12 +564,14 @@ export default function Login() {
 
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
+        // Con el estado y la casilla: Enter entra con lo que se ve, no con lo de antes (SEC-SESION 9.8).
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedUser, isSubmitting, hasEntrada1, recuperandoPin]);
+    }, [selectedUser, isSubmitting, hasEntrada1, recuperandoPin, punchStatus, turnoLocal]);
 
     const mobileFichajeResumen = useMemo(() => {
         if (!selectedUser) return "Selecciona un usuario";
         if (loadingPunch) return "Comprobando fichaje...";
+        if (guardarTurno) return "Pendiente: guardar turno";
         if (fichajeCompleto) return "Fichaje completado";
         if (!hasEntrada1) return "Pendiente: entrada";
         if (!hasSalida1) return "Pendiente: salida";
@@ -532,6 +581,7 @@ export default function Login() {
     }, [
         selectedUser,
         loadingPunch,
+        guardarTurno,
         fichajeCompleto,
         hasEntrada1,
         hasSalida1,
@@ -748,7 +798,7 @@ export default function Login() {
                                             type="checkbox"
                                             className="h-4 w-4 rounded border-border accent-accent"
                                             checked={turnoPartido}
-                                            onChange={conAviso((e) => handleTurnoPartidoToggle(e.target.checked))}
+                                            onChange={(e) => handleTurnoPartidoToggle(e.target.checked)}
                                             disabled={!selectedUserId || loadingPunch || isSubmitting || hasEntrada2}
                                         />
                                         <span className="text-xs text-fg-muted">Partido</span>
@@ -798,13 +848,20 @@ export default function Login() {
                                                     type="checkbox"
                                                     className="h-4 w-4 rounded border-border accent-accent"
                                                     checked={turnoPartido}
-                                                    onChange={conAviso((e) => handleTurnoPartidoToggle(e.target.checked))}
+                                                    onChange={(e) => handleTurnoPartidoToggle(e.target.checked)}
                                                     disabled={!selectedUserId || loadingPunch || isSubmitting || hasEntrada2}
                                                 />
                                                 <span className="text-sm text-fg-muted">
                                                     {jornadaDeAyer ? "Ayer tenías turno partido" : "Hoy tienes turno partido"}
                                                 </span>
                                             </label>
+                                            {cambioDeTurno ? (
+                                                <p className="mt-1 text-xs text-fg-muted">
+                                                    {guardarTurno
+                                                        ? "Sin guardar: pulsa «Guardar turno»."
+                                                        : "Sin guardar: se guarda al fichar o al entrar."}
+                                                </p>
+                                            ) : null}
 
                                             <div className="mt-3 space-y-3">
                                                 <div>

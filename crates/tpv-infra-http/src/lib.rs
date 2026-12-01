@@ -33,7 +33,11 @@ pub mod trabajadores;
 pub mod venta_rapida;
 
 mod client;
-pub use client::{CloudClient, CLOUD_API_BASE};
+pub use client::{AvisoDeRechazo, CloudClient, RechazoDeSesion, VinculoActual, CLOUD_API_BASE};
+
+// SEC-SESION: la credencial de la sesión personal, compartida entre el shell y el transporte.
+pub mod sesion_personal;
+pub use sesion_personal::{CredencialCompartida, CredencialPersonal};
 
 pub mod permisos;
 

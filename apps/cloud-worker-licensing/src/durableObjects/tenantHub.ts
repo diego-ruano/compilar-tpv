@@ -7,12 +7,14 @@ import type {
 	CopiaRestaurada,
 	EstadoDeLaBase,
 	IdentidadDelWorker,
+	PersonaAutorizada,
 	ResultadoAplicacion,
 	ResultadoDeAdministracion,
 	VueltaAplicada,
 	VueltaEnCurso,
 	VueltaPreparada,
 } from "./tenantHub.rpc";
+import type { Exigencia } from "../lib/permisos";
 import type { CopiaHecha } from "./tenantHub.copia";
 import type { ModoDeVuelta } from "./tenantHub.instante";
 import type { LecturaWeb, RespuestaDeLecturaWeb } from "../domains/reservas_web/lecturasDeLaWeb";
@@ -140,6 +142,19 @@ export class TenantHub extends DurableObject<Env> {
 
 	revocarDispositivo(deviceId: string): Promise<void> {
 		return this.motor.revocarDispositivo(deviceId);
+	}
+
+	/**
+	 * SEC-SESION · La persona de la sesión personal de una Handy, para una ruta que se queda en el
+	 * Worker: el actor, o el rechazo con el mismo identificador que los middlewares de la sesión.
+	 */
+	autorizarPersona(
+		tenantId: string,
+		deviceId: string,
+		token: string | null,
+		exigencia: Exigencia | null,
+	): Promise<PersonaAutorizada> {
+		return this.motor.autorizarPersona(tenantId, deviceId, token, exigencia);
 	}
 
 	/** AUD-02: la licencia del negocio ha cambiado; que vuelva a leer quién es la Main. */

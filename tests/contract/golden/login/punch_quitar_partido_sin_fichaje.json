@@ -1,0 +1,18 @@
+{
+  "Fichaje_Dia": [
+    {
+      "ID_Usuario": "user-1",
+      "Parte_1_Del_Mismo_Dia": "fich-1",
+      "Turno_Partido": 0
+    }
+  ],
+  "Fichajes": [
+    {
+      "Estado": "CERRADO",
+      "ID_Usuario": "user-1",
+      "Parte": 1,
+      "Sin_Salida": 0,
+      "Tiene_Id": 1
+    }
+  ]
+}

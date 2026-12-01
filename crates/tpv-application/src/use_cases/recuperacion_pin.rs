@@ -90,7 +90,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::Mutex;
-    use tpv_contracts::login::{LoginOk, PunchStatus, SetupPendiente, UserListItem};
+    use tpv_contracts::login::{PunchStatus, SetupPendiente, UserListItem};
 
     struct FakeLogin {
         usuarios: Vec<UserListItem>,
@@ -129,16 +129,13 @@ mod tests {
         async fn get_today_punch_status(&self, _: &str) -> AppResult<PunchStatus> {
             unimplemented!("no usado")
         }
-        async fn login(&self, _: &str, _: &str) -> AppResult<LoginOk> {
+        async fn login(&self, _: &str, _: &str) -> AppResult<crate::ports::login::LoginConcedido> {
             unimplemented!("no usado")
         }
         async fn complete_initial_setup(&self, _: &str, _: &str) -> AppResult<()> {
             unimplemented!("no usado")
         }
-        async fn punch(&self, _: &str, _: &str, _: &str) -> AppResult<PunchStatus> {
-            unimplemented!("no usado")
-        }
-        async fn set_turno_partido(&self, _: &str, _: Option<String>, _: bool) -> AppResult<()> {
+        async fn punch(&self, _: &str, _: &str, _: Option<&str>, _: Option<bool>) -> AppResult<PunchStatus> {
             unimplemented!("no usado")
         }
         async fn restablecer_pin_admin(&self, id: &str, pin: &str) -> AppResult<()> {

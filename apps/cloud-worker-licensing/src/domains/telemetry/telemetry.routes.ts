@@ -19,6 +19,7 @@ import * as z from "zod";
 import type { SpoolEvent } from "@tpv/contracts";
 import type { Env } from "../../env";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { sinSesion } from "../../middleware/sesionPersonal";
 import { ingestToAxiom } from "../../observability/axiom";
 import { cuerpo } from "../../lib/validacion";
 
@@ -93,7 +94,9 @@ telemetryRoutes.use("*", bodyLimit({
 	onError: (c) => c.json({ error: "payload_too_large" }, 413),
 }), tenantAuth);
 
-telemetryRoutes.post("/", cuerpo(batchSchema), async (c) => {
+// SEC-SESION: la telemetría es del aparato, y tiene que llegar también con el enlace caducado (es
+// cuando más falta hace saber qué le pasa).
+telemetryRoutes.post("/", sinSesion("la telemetría es del aparato", { sinEnlace: true }), cuerpo(batchSchema), async (c) => {
 	const { events } = c.req.valid("json");
 
 	const tenantId = c.get("tenantId");

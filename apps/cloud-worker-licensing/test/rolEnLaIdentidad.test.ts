@@ -43,8 +43,11 @@ describe("el rol del dispositivo viaja con la identidad al TenantHub", () => {
 			expect(primera.status).toBe(200);
 			expect(primera.json).toMatchObject({ items: [] });
 			expect(primera.viajes).toBe(1);
-			// El rol salió de la fila del dispositivo, en la consulta que autentica.
-			expect(n.central.some((s) => /SELECT role, revoked_at_ms, device_pubkey_b64 FROM devices/.test(s))).toBe(true);
+			// El rol salió de la fila del dispositivo, en la consulta que autentica (y el enlace de la
+			// Handy, SEC-SESION, en la misma).
+			expect(
+				n.central.some((s) => /SELECT role, revoked_at_ms, device_pubkey_b64, enlace_hasta_ms FROM devices/.test(s)),
+			).toBe(true);
 			expect(n.central.filter((s) => PIDE_EL_ROL.test(s))).toEqual([]);
 
 			// Con el dispositivo y la licencia en caché, la petición entera no toca la base central.

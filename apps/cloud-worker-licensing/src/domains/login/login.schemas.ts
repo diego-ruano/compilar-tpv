@@ -7,7 +7,6 @@ import type { Assert, SameKeys } from "../../lib/typeGuards";
 import type {
 	LoginUserArgs,
 	PunchInput as ContractPunchInput,
-	SetTurnoPartidoInput as ContractSetTurnoPartidoInput,
 	SolicitarCodigoPinInput,
 	SolicitarCambioCorreoInput,
 	ConfirmarCambioCorreoInput,
@@ -15,22 +14,11 @@ import type {
 
 const idStr = z.string().overwrite(recortar).min(1);
 
-function cleanOptional(v: unknown): string | null {
-	const t = recortar((v ?? "").toString());
-	return t.length ? t : null;
-}
-
 // El PIN puede llegar vacío: quien entra sin PIN (`Usuarios.Sin_PIN`) no escribe ninguno. Si el
 // usuario sí lo necesita, la ruta lo da por incorrecto y lo cuenta como fallo, igual que la Main.
 export const loginUserSchema = z.object({
 	id_usuario: idStr,
 	pin: z.string().overwrite(recortar),
-});
-
-export const setTurnoPartidoSchema = z.object({
-	id_usuario: idStr,
-	turno_partido: z.boolean(),
-	fecha: z.string().nullish().transform(cleanOptional),
 });
 
 // LOGIN-07: recuperar el PIN de un administrador. El PIN nuevo NO viaja: la nube sólo dice si el
@@ -55,24 +43,36 @@ export const confirmarCambioCorreoSchema = z.object({
 	codigo: z.string().overwrite(recortar).min(1, "El código son 6 cifras."),
 });
 
+/** Lo que se le dice a quien ficha sin decir qué: lo mismo que la Main (`validar_fichaje`). */
+const FALTA_EL_FICHAJE = "Falta si es entrada o salida.";
+const TIPO_INVALIDO = "Tipo inválido (usa 'entrada' o 'salida')";
+
 // El fichaje no lleva fecha ni hora: las pone el equipo que ficha (TRAB-02, con CFG-04/REV-03).
 // Las llevó, y ninguna de las dos implementaciones las leía. Un TPV viejo que aún las mande no se
 // rompe contra esto: el schema no es `strict`, así que zod las descarta sin quejarse.
-export const punchSchema = z.object({
-	id_usuario: idStr,
-	// Vacío vale, como en `loginUserSchema`.
-	pin: z.string().overwrite(recortar),
-	tipo: z.enum(["entrada", "salida"]),
-});
+//
+// SEC-SESION (9.8): la casilla del turno partido va aquí, con el PIN y su freno, y no en una ruta
+// aparte sin él. Con `tipo`, en el mismo lote que el fichaje; sin él, sola. El `tipo` se lee como en
+// la Main (`validar_fichaje` de `tpv-domain`): sin espacios alrededor ni mayúsculas que importen, y
+// en blanco es no fichar. Los casos, en `validacion_casos.json` (dominio `fichaje`).
+export const punchSchema = z
+	.object({
+		id_usuario: idStr,
+		// Vacío vale, como en `loginUserSchema`.
+		pin: z.string().overwrite(recortar),
+		tipo: z
+			.string()
+			.nullish()
+			.transform((v) => recortar(v ?? "").toLowerCase() || null)
+			.pipe(z.enum(["entrada", "salida"], TIPO_INVALIDO).nullable()),
+		turno_partido: z
+			.boolean()
+			.nullish()
+			.transform((v) => v ?? null),
+	})
+	.refine((d) => d.tipo !== null || d.turno_partido !== null, FALTA_EL_FICHAJE);
 
 export type LoginUserInput = LoginUserArgs;
-
-export type SetTurnoPartidoInput = Omit<
-	ContractSetTurnoPartidoInput,
-	"fecha"
-> & {
-	fecha?: string | null;
-};
 
 export type PunchInput = ContractPunchInput;
 
@@ -81,7 +81,6 @@ export type PunchInput = ContractPunchInput;
 // las del DTO coinciden. Si en Rust se añade, quita o renombra un campo, este módulo
 // deja de compilar y el error nombra el campo. Ver `lib/typeGuards.ts`.
 type _GLoginUser = Assert<SameKeys<z.infer<typeof loginUserSchema>, LoginUserInput>>;
-type _GSetTurnoPartido = Assert<SameKeys<z.infer<typeof setTurnoPartidoSchema>, SetTurnoPartidoInput>>;
 type _GPunch = Assert<SameKeys<z.infer<typeof punchSchema>, PunchInput>>;
 type _GSolicitarCodigoPin = Assert<SameKeys<z.infer<typeof solicitarCodigoPinSchema>, SolicitarCodigoPinInput>>;
 type _GSolicitarCambioCorreo = Assert<SameKeys<z.infer<typeof solicitarCambioCorreoSchema>, SolicitarCambioCorreoInput>>;

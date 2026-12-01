@@ -376,7 +376,7 @@ mod tests {
             }
             self.respuestas.lock().unwrap().pop_front().ok_or_else(|| AppError::external("sin red"))
         }
-        async fn pair_create(&self) -> AppResult<PairCreateResult> {
+        async fn pair_create(&self, _: i64) -> AppResult<PairCreateResult> {
             panic!("ajeno a esta prueba")
         }
         async fn upload_image(

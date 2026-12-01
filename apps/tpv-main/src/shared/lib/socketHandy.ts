@@ -2,7 +2,7 @@ import { commands } from "@tpv/client";
 // RI-31: puente de presentación. Rust conserva el socket, los tiempos y la identidad.
 
 import { listen } from "@tauri-apps/api/event";
-import type { AvisoSocketHandy, EstadoSocketHandy } from "@tpv/contracts";
+import type { AvisoSocketHandy, EstadoSocketHandy, SesionCaducadaEvento } from "@tpv/contracts";
 import { useMainPresence } from "../stores/useMainPresence";
 import { useSyncSignal } from "../stores/useSyncSignal";
 import type { ModeStateValue } from "../stores/useMode";
@@ -12,7 +12,7 @@ import { recargarAjustes } from "./recargarAjustes";
 import { useBusinessSettings } from "../stores/useBusinessSettings";
 import { useTicketSettings } from "../stores/useTicketSettings";
 import { useContactSettings } from "../stores/useContactSettings";
-import { limpiarSesionLocal } from "../stores/useAuth";
+import { limpiarSesionLocal, sesionCaducada } from "../stores/useAuth";
 import { limpiarCacheImagenes } from "./imageUrl";
 import { captureException } from "../observability/sentry";
 
@@ -68,6 +68,14 @@ export function iniciarSocketHandy(modo: ModeStateValue): SocketHandy | null {
                     useSyncSignal.getState().bump(cambio.comanda, cambio.tablas);
                     // Sólo el store de la tabla que ha cambiado: cada uno es una petición a la nube.
                     recargarAjustes(cambio.tablas);
+                }),
+                // SEC-SESION: la nube ha dado por terminada la sesión de quien usaba la Handy (su
+                // sesión personal o el enlace del aparato) y Rust ya la ha cerrado. La pantalla
+                // vuelve al login diciendo por qué, sin otro logout. Si es el enlace, la espera con
+                // «Vincular de nuevo» llega por `handy:estado` (la presencia rechazada).
+                listen<SesionCaducadaEvento>("sesion:caducada", ({ payload }) => {
+                    if (detenido) return;
+                    sesionCaducada(payload.mensaje);
                 }),
             ]);
             const listeners = registros.flatMap((r) => r.status === "fulfilled" ? [r.value] : []);

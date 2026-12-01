@@ -13,7 +13,7 @@ import { bytesUtf8 } from "../lib/texto";
 import { PURGADO_HASTA } from "../domains/sync/cambiosJson";
 
 import { safeJsonParse, sha256Hex, stringifyJsonValue } from "./tenantHub.envelope";
-import { mainDeLaLicencia, verifyHelloSigned } from "./tenantHub.identidad";
+import { mainDeLaLicencia, roleNormalize, verifyHelloSigned } from "./tenantHub.identidad";
 import { loteDe, type EscrituraPreparada } from "./tenantHub.lote";
 import {
 	aplicarLectura,
@@ -32,6 +32,7 @@ import type {
 	CopiaRestaurada,
 	EstadoDeLaBase,
 	IdentidadDelWorker,
+	PersonaAutorizada,
 	ResultadoAplicacion,
 	ResultadoDeAdministracion,
 	VueltaAplicada,
@@ -91,9 +92,21 @@ import {
 	aplicar,
 	avisoDePairing,
 	avisoDeReservasWeb,
+	enlaceDeLaCabecera,
 	esUpgradeDeWebSocket,
 	revocar,
 } from "./tenantHub.rutas";
+import { avisoDeCambio } from "./tenantHub.avisos";
+import {
+	abrirSesionPersonal,
+	cerrarSesionesDelAparato,
+	cerrarSesionPersonal,
+	cerrarTodasLasSesiones,
+	comprobarSesionPersonal,
+	purgarSesionesCaducadas,
+} from "./tenantHub.sesiones";
+import { cumple, type Exigencia } from "../lib/permisos";
+import { enlaceVigente } from "../lib/deviceAuth";
 import { isUniqueOpIdViolation } from "./tenantHub.sentencias";
 import { esBaseLlena, esFalloPasajero, esRechazoPermanente } from "./tenantHub.errores";
 import { exigirOperacionDeLaMain } from "./tenantHub.replicable";
@@ -153,6 +166,10 @@ const APPLIED_OPS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // Main espera el acuse de su lote 30 s, y una base central colgada no puede comerse esa espera.
 // Vencido, es una lectura que no ha contestado: la tabla se queda como estaba.
 const PLAZO_LEER_MAIN_MS = 5_000;
+
+// SEC-SESION: el código con el que se cierra el socket de una Handy cuyo enlace ha vencido. La Handy
+// reconecta con cualquier cierre, y entonces el ticket se le niega con `enlace_caducado`.
+const CIERRE_ENLACE_CADUCADO = 4004;
 
 // SYN-INC-01: cuánto puede pasar una sesión de Main sin dar señales de vida antes de darla por ida.
 // La Main manda el latido cada 30 s y corta ella misma si en 65 s no le llega el `pong`
@@ -399,6 +416,13 @@ export class MotorTenantHub {
 		} catch (e) {
 			capturarError(e, "hub.subida_sin_empezar");
 		}
+		// SEC-SESION: las sesiones personales que ya no valen por el tiempo y que ninguna petición vendrá a
+		// borrar. Antes de la copia, que no las lleva, y sin que un fallo aquí la impida.
+		try {
+			purgarSesionesCaducadas(storage.sql, Date.now());
+		} catch (e) {
+			capturarError(e, "hub.purgar_sesiones");
+		}
 		try {
 			const r = await this.copiar(negocio);
 			this.emitSyncEvent("copia_diaria", { clave: r.clave, tablas: r.tablas, filas: r.filas, bytes: r.bytes });
@@ -590,6 +614,9 @@ export class MotorTenantHub {
 			// saludo comprueba contra la base central, se la queda.
 			mainDeviceId: null,
 		});
+		// SEC-SESION: las sesiones personales de entonces han vuelto con la base, también las que se
+		// cerraron después. Todas fuera: las Handy vuelven a entrar.
+		cerrarTodasLasSesiones(storage.sql);
 		// DO-SUBIDA: una sesión que entró entre el reinicio y esto saludó sin la petición de subida (y
 		// escribió sobre la base vuelta sin el log abierto). Se echa a todas: vuelven a saludar, y la
 		// Main recibe la petición en su `hello_ok`.
@@ -1913,7 +1940,12 @@ export class MotorTenantHub {
 		this.avisarUnaVez("base_llena", error, "tenant_db.full");
 	}
 
+	/**
+	 * Lo que se le contesta a un socket. SEC-SESION: a una Handy con el enlace vencido, nada: se
+	 * cierra (`cortarSiElEnlaceHaVencido`).
+	 */
 	private send(ws: WebSocket, obj: any) {
+		if (this.cortarSiElEnlaceHaVencido(ws, this.att(ws))) return;
 		try {
 			ws.send(JSON.stringify(obj));
 		} catch { }
@@ -1922,7 +1954,7 @@ export class MotorTenantHub {
 	/**
 	 * A TODOS los sockets, también a los que aún no han saludado. Sólo para lo que no lleva datos
 	 * del negocio: si hay Main (`main_online`, `main_offline`). Lo demás, por `broadcastAuthed` o
-	 * `broadcastRol`.
+	 * `broadcastRol`. SEC-SESION: menos a una Handy con el enlace vencido, que se cierra.
 	 */
 	private broadcast(obj: any, exceptDeviceId?: string) {
 		const msg = JSON.stringify(obj);
@@ -1930,6 +1962,7 @@ export class MotorTenantHub {
 			const a = this.att(ws);
 			if (!a) continue;
 			if (exceptDeviceId && a.deviceId === exceptDeviceId) continue;
+			if (this.cortarSiElEnlaceHaVencido(ws, a)) continue;
 			try {
 				ws.send(msg);
 			} catch { }
@@ -1940,10 +1973,32 @@ export class MotorTenantHub {
 	 * AUD-02 · ¿Puede recibir este socket lo que lleva datos del negocio? Sólo uno abierto y
 	 * autenticado; y si es de un `tpv`, sólo el de la Main (`esLaMain`). Se mira al entregar, sin
 	 * esperas: `vigente` es la tabla leída una vez para toda la difusión.
+	 *
+	 * SEC-SESION: y si es de una Handy, con el enlace vigente. La que lo tiene vencido no recibe nada
+	 * y se cierra aquí mismo (`cortarSiElEnlaceHaVencido`): sin temporizadores, se mira al difundir.
 	 */
 	private puedeRecibir(ws: WebSocket, a: WsAttachment | null, vigente: MainVigente): a is WsAttachment {
 		if (ws.readyState !== 1 || !a?.authed || a.fuera) return false;
+		if (this.cortarSiElEnlaceHaVencido(ws, a)) return false;
 		return a.role !== "tpv" || this.esLaMain(a, vigente);
+	}
+
+	/**
+	 * SEC-SESION · Si el socket es de una Handy cuyo enlace para trabajar ha vencido
+	 * (`WsAttachment.enlaceHastaMs`, el que leyó el Worker al canjear el ticket), lo cierra por `cerrar`
+	 * (que contabiliza su salida con `sessionGone`) y dice que sí: no se le manda nada. Al reconectar,
+	 * el ticket se le niega con `enlace_caducado` y la Handy pide volver a vincularla.
+	 *
+	 * Mira a todo socket de rol `handy`, también antes de saludar, y a uno autenticado con cualquier rol
+	 * que no sea `tpv` (falla cerrado). Uno sin saludar y sin rol no recibe más que el reto y la
+	 * presencia de la Main, que no son datos del negocio.
+	 */
+	private cortarSiElEnlaceHaVencido(ws: WebSocket, a: WsAttachment | null): boolean {
+		if (!a || a.role === "tpv") return false;
+		if (a.role !== "handy" && !a.authed) return false;
+		if (enlaceVigente(a.enlaceHastaMs, Date.now())) return false;
+		this.cerrar(ws, a, CIERRE_ENLACE_CADUCADO, "enlace_caducado");
+		return true;
 	}
 
 	/**
@@ -2077,23 +2132,43 @@ export class MotorTenantHub {
 	/**
 	 * Propaga un cambio aplicado a los dispositivos autenticados, excluyendo al originador.
 	 *
-	 * El mensaje lleva lo que se lee, y nada más: la Main, la operación (`opId`, su anti-eco), su
-	 * `seq` (su checkpoint) y las sentencias ya resueltas, que aplica a su SQLite; la Handy, sólo las
-	 * sentencias, de las que saca qué pantallas refrescar (`replicacion.rs::cambio`,
-	 * `presencia_handy.rs`). El comando, el dispositivo que lo mandó, su payload y su resultado
-	 * viajaban en cada cambio a cada dispositivo sin que nadie los leyera.
+	 * El mensaje lleva lo que se lee, y nada más. La Main, la operación (`opId`, su anti-eco), su `seq`
+	 * (su checkpoint) y las sentencias ya resueltas, que aplica a su SQLite (`replicacion.rs::cambio`).
+	 * El comando, el dispositivo que lo mandó, su payload y su resultado viajaban en cada cambio a cada
+	 * dispositivo sin que nadie los leyera.
+	 *
+	 * SEC-SESION · A una Handy, sólo el aviso: `{type:"change", aviso}`, con qué tablas y qué comandas
+	 * toca el cambio (`tenantHub.avisos.ts`, el `CambioReplicado` que antes sacaba ella de las
+	 * sentencias en `presencia_handy.rs`). Las sentencias llevan los datos del negocio, también los
+	 * `Password_Hash` de los PIN, y le llegaban a cualquier aparato con el socket abierto, con o sin
+	 * sesión y con el enlace caducado. Lo que no es la Main (`tpv`) recibe el aviso: falla cerrado. El
+	 * aviso se calcula una vez por cambio, y sólo si hay a quién mandárselo. Vale también para la
+	 * redifusión de un reintento (SYNC-03), que pasa por aquí.
 	 */
 	private broadcastChange(
 		params: { opId: string; seq: number; statements: ResolvedStmt[] },
 		exceptDeviceId?: string,
 	) {
-		// AUD-02: se entrega con lo que dice ahora la tabla (`broadcastAuthed`): de los `tpv`, sólo a la
+		// AUD-02: se entrega con lo que dice ahora la tabla (`puedeRecibir`): de los `tpv`, sólo a la
 		// Main. La comprobación por actividad ya se ha hecho, si tocaba, en el mismo turno del log y
 		// antes de enviar lo que se difunde (`applyInternalCommandIdempotent`, `aplicarLote`).
-		this.broadcastAuthed(
-			{ type: "change", opId: params.opId, seq: params.seq, statements: params.statements },
-			exceptDeviceId,
-		);
+		let completo: string | null = null;
+		let aviso: string | null = null;
+		const vigente = this.mainVigente();
+
+		for (const ws of this.state.getWebSockets()) {
+			const a = this.att(ws);
+			if (!this.puedeRecibir(ws, a, vigente)) continue;
+			if (exceptDeviceId && a.deviceId === exceptDeviceId) continue;
+
+			const msg =
+				a.role === "tpv"
+					? (completo ??= JSON.stringify({ type: "change", opId: params.opId, seq: params.seq, statements: params.statements }))
+					: (aviso ??= JSON.stringify({ type: "change", aviso: avisoDeCambio(params.statements) }));
+			try {
+				ws.send(msg);
+			} catch { }
+		}
 	}
 
 	/**
@@ -2155,6 +2230,14 @@ export class MotorTenantHub {
 		const deviceId = request.headers.get("x-device-id") || "";
 		if (await this.revocadoTrasElCanje(deviceId, Number(request.headers.get("x-ws-canje-ms")))) {
 			return Response.json({ ok: false, code: "device_revoked", error: "device_revoked" }, { status: 401 });
+		}
+
+		// SEC-SESION: una Handy entra con el enlace vigente que le leyó el Worker al canjear el ticket
+		// (`x-enlace-hasta-ms`). Sin él, o vencido en lo que tardó en llegar, no se le abre: no recibiría
+		// nada (`cortarSiElEnlaceHaVencido`).
+		const rol = roleNormalize(request.headers.get("x-role") || "unknown");
+		if (rol === "handy" && !enlaceVigente(enlaceDeLaCabecera(request), Date.now())) {
+			return forbidden(request, "enlace_caducado");
 		}
 
 		return abrirWebSocket(ctx, request);
@@ -2219,9 +2302,50 @@ export class MotorTenantHub {
 				aplicar: (params) => aplicar(this.ctxRutas(), params),
 				estaAprovisionado: () => this.estaAprovisionado(),
 				aprovisionar: () => this.aprovisionar(identidad.tenantId),
+				// SEC-SESION (replica-y-do-7): por la base del negocio antes que nada, como `base` y `sql`.
+				abrirSesionPersonal: async (deviceId, idUsuario, huella) => {
+					await this.getTenantDb(identidad.tenantId);
+					return abrirSesionPersonal(this.state.storage.sql, { deviceId, idUsuario, huella, ahoraMs: Date.now() });
+				},
+				sesionPersonal: async (deviceId, token) => {
+					await this.getTenantDb(identidad.tenantId);
+					return comprobarSesionPersonal(this.state.storage.sql, { deviceId, token, ahoraMs: Date.now() });
+				},
+				cerrarSesionPersonal: async (deviceId, tokenHash) => {
+					await this.getTenantDb(identidad.tenantId);
+					cerrarSesionPersonal(this.state.storage.sql, deviceId, tokenHash);
+				},
 			},
 			async () => app.fetch(peticion, this.env, ctxEjecucion),
 		);
+	}
+
+	/**
+	 * SEC-SESION · La persona de la sesión personal de una Handy, para una ruta que se queda en el Worker
+	 * (borrar una imagen purga la caché del edge): el actor, si su sesión vale y cumple lo que exige la
+	 * ruta (`exigencia`: una capacidad del catálogo, ser Administrador, o `null`, sólo la sesión), o el
+	 * rechazo con el mismo identificador y estado que los middlewares de `middleware/sesionPersonal.ts`.
+	 * El enlace del aparato lo mira el Worker antes de preguntar. Por la base del negocio antes que nada,
+	 * como las rutas que se ejecutan aquí.
+	 */
+	async autorizarPersona(
+		tenantId: string,
+		deviceId: string,
+		token: string | null,
+		exigencia: Exigencia | null,
+	): Promise<PersonaAutorizada> {
+		const ajeno = this.negocioAjeno(tenantId, "autorizarPersona");
+		if (ajeno) return { ok: false, error: ajeno.code, status: ajeno.status };
+		try {
+			await this.getTenantDb(tenantId);
+		} catch (e) {
+			if (e instanceof HubError) return { ok: false, error: e.code, status: e.status };
+			throw e;
+		}
+		const sesion = await comprobarSesionPersonal(this.state.storage.sql, { deviceId, token, ahoraMs: Date.now() });
+		if (!sesion.ok) return { ok: false, error: sesion.motivo, status: 403 };
+		if (exigencia && !cumple(sesion.actor, exigencia)) return { ok: false, error: "permiso_denegado", status: 403 };
+		return { ok: true, actor: sesion.actor };
 	}
 
 	/**
@@ -2250,6 +2374,15 @@ export class MotorTenantHub {
 	async revocarDispositivo(deviceId: string): Promise<void> {
 		if (!deviceId) return;
 		revocar(this.ctxRutas(), deviceId);
+		// SEC-SESION: y la sesión personal de quien trabajaba con él. Con la base a mitad de una vuelta a
+		// un instante no se toca: al acabar, `trasVolver` las cierra todas.
+		if (!this.vueltaEnCurso) {
+			try {
+				cerrarSesionesDelAparato(this.state.storage.sql, deviceId);
+			} catch (e) {
+				capturarError(e, "hub.revocar_sesion");
+			}
+		}
 		// Y queda anotada, en el mismo turno: un socket cuyo ticket se canjeó antes de la baja y que todavía
 		// no ha llegado lo rechaza el upgrade (`revocadoTrasElCanje`).
 		await this.state.storage.put(`${CLAVE_REVOCADO}${deviceId}`, nowMs());
@@ -2291,6 +2424,8 @@ export class MotorTenantHub {
 	 * --y con él el gate de autenticación-- lo guarda `despachar`.
 	 */
 	async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
+		// SEC-SESION: de una Handy con el enlace vencido no se atiende nada (ni el saludo): se cierra.
+		if (this.cortarSiElEnlaceHaVencido(ws, this.att(ws))) return;
 		// SYN-INC-01: lo que manda una sesión es señal de vida, como su latido (`conLatido`).
 		this.ultimoMensajeMs.set(ws, Date.now());
 		return despachar(this.ctxMensajes(), ws, message);

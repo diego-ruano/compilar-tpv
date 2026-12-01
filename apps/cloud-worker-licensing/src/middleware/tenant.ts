@@ -22,6 +22,8 @@ import { forbidden, unauthorized } from "../server/utils/response";
 import { wireToCode } from "../lib/errorCodes";
 import { vetoDeLicencia } from "../lib/licenciaEnUso";
 import { hubLocal } from "../lib/hubLocal";
+import type { Actor, Exigencia } from "../lib/permisos";
+import type { PinComprobado } from "../durableObjects/tenantHub.sesiones";
 
 /** AUD-32: lo que se guarda de la ruta de una petición rechazada, en bytes de UTF-8 y ya filtrada. */
 const MAX_RUTA_EN_TELEMETRIA = { bytes: 256, filtrado: MAX_FILTRADO };
@@ -37,6 +39,28 @@ export type TenantVars = {
 	 * `tenantAuth` con la clave pública, en la misma consulta. Nunca sale del token ni de una cabecera.
 	 */
 	rol: string;
+	/**
+	 * SEC-SESION · Hasta cuándo trabaja el aparato si es una Handy: `devices.enlace_hasta_ms`, de la
+	 * misma fila y la misma consulta que el rol (con su caché de un minuto). `null`: sin enlace. Lo
+	 * comprueba `middleware/enlace.ts`, que antes de rechazar relee la fila sin la caché; a la Main
+	 * no se le mira.
+	 */
+	enlaceHastaMs: number | null;
+	/**
+	 * SEC-SESION · La persona de la sesión personal de la Handy, comprobada por `conSesion`,
+	 * `conPermiso` o `soloAdministrador` (`middleware/sesionPersonal.ts`) con la base del negocio. Una
+	 * ruta la lee con `actor(c)`; nunca del cuerpo, la query ni el camino. La Main no tiene.
+	 */
+	actor?: Actor;
+	/** SEC-SESION · sha256 del token de esa sesión: lo que vuelve a buscar la guarda del lote (`apply`). */
+	sesionPersonalHash?: string;
+	/**
+	 * SEC-SESION · El PIN (`Sin_PIN` y `Password_Hash`) con el que se comprobó esa sesión: la guarda del
+	 * lote exige que siga siendo ése. Sólo dentro del TenantHub, y no sale de la petición.
+	 */
+	sesionPersonalPin?: PinComprobado;
+	/** SEC-SESION · Lo que la ruta exige a la persona además de la sesión; la guarda del lote lo repite. */
+	exigencias?: Exigencia[];
 	/** La ruta es una lectura que va por POST: la marca su declaración (`lecturaPorPost`, `lib/rutas.ts`). */
 	lecturaPorPost?: true;
 	/**
@@ -166,6 +190,8 @@ export const tenantAuth: MiddlewareHandler<{
 		c.set("token", dentro.identidad.token);
 		c.set("licHash", dentro.identidad.licHash);
 		c.set("rol", dentro.identidad.rol);
+		// SEC-SESION: sin el dato, sin enlace (una Handy así no trabaja).
+		c.set("enlaceHastaMs", dentro.identidad.enlaceHastaMs ?? null);
 		c.set("autenticado", true);
 		await next();
 		return;
@@ -182,13 +208,14 @@ export const tenantAuth: MiddlewareHandler<{
 		const rawBody = c.req.raw.body
 			? new Uint8Array(await c.req.arrayBuffer())
 			: new Uint8Array();
-		const { rol } = await verifyDeviceProofOrThrow(c.req.raw, dbCentral, claims, token, rawBody);
+		const { rol, enlaceHastaMs } = await verifyDeviceProofOrThrow(c.req.raw, dbCentral, claims, token, rawBody);
 
 		c.set("tenantId", claims.tenantId);
 		c.set("deviceId", claims.deviceId);
 		c.set("token", token);
 		c.set("licHash", claims.licHash);
 		c.set("rol", rol);
+		c.set("enlaceHastaMs", enlaceHastaMs);
 	} catch (e: any) {
 		// Sólo un token o una firma que no valen son un rechazo de quien llama. Lo demás (la base central
 		// que no puede atender o que falla, sea cual sea el fallo, o un secreto sin configurar) no dice

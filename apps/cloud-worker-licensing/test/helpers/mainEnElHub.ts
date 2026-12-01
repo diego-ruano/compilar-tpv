@@ -71,6 +71,8 @@ function abrir(hub: any, tenant: string, deviceId: string, role: "tpv" | "handy"
 		pubkeyB64: null,
 		challenge: null,
 		recovering,
+		// SEC-SESION: la Handy, con el enlace de una recién vinculada.
+		enlaceHastaMs: Date.now() + 8 * 60 * 60 * 1000,
 	});
 	const recibidos: any[] = [];
 	const esperando: { casa: (m: any) => boolean; entregar: (m: any) => void }[] = [];
@@ -119,12 +121,13 @@ export async function montarMainEnElHub(
 	]);
 
 	// Lo difundido se apunta al salir del hub, no al llegar a la Handy: cada socket entrega a su
-	// ritmo, y lo que importa es el orden en que el hub lo manda.
+	// ritmo, y lo que importa es el orden en que el hub lo manda. SEC-SESION: por `broadcastChange`,
+	// que es por donde sale todo cambio (a la Handy, sólo su aviso, sin `opId` ni `seq`).
 	const difundidos: { opId: string; seq: number }[] = [];
-	const difundir = hub.broadcastAuthed.bind(hub);
-	hub.broadcastAuthed = (obj: any, salvo?: string) => {
-		if (obj?.type === "change") difundidos.push({ opId: String(obj.opId), seq: Number(obj.seq) });
-		return difundir(obj, salvo);
+	const difundir = hub.broadcastChange.bind(hub);
+	hub.broadcastChange = (cambio: any, salvo?: string) => {
+		difundidos.push({ opId: String(cambio.opId), seq: Number(cambio.seq) });
+		return difundir(cambio, salvo);
 	};
 
 	const sql = hub.state.storage.sql;

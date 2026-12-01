@@ -6,9 +6,11 @@ use crate::sync::CambioReplicado;
 #[serde(rename_all = "snake_case")]
 pub enum ConexionHandy { Pausada, SinIdentidad, Conectando, Conectada, Reintentando, Rechazada }
 
+/// Por qué la nube no deja trabajar a esta Handy. `Enlace` (SEC-SESION): han pasado las horas que
+/// le dio la vinculación; se arregla volviéndola a vincular desde la Main.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-pub enum RechazoHandy { Dispositivo, Licencia }
+pub enum RechazoHandy { Dispositivo, Licencia, Enlace }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct EstadoSocketHandy {

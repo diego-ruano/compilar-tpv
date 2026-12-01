@@ -67,8 +67,9 @@ use tpv_infra_http::{
     pedidos_proveedor::HttpPedidoProveedorRepository, proveedores::HttpProveedoresRepository,
     reservas::HttpReservasRepository, stats::HttpStatsRepository, tareas::HttpTareasRepository,
     trabajadores::HttpTrabajadoresRepository, venta_rapida::HttpVentaRapidaRepository, CloudClient,
-    CLOUD_API_BASE,
+    CredencialCompartida, CredencialPersonal, RechazoDeSesion, CLOUD_API_BASE,
 };
+use tpv_application::ports::login::TokenSesionPersonal;
 use tpv_infra_licensing::{LicensingAdapter, PairingAdapter};
 use tpv_infra_licensing::cola_imagenes::ColaImagenes;
 use tpv_application::ports::licensing::ResultadoSubidaImagen;
@@ -423,6 +424,10 @@ pub(crate) struct AppState {
     /// SEC-01: quién ha iniciado sesión, **según el backend**. `None` mientras no se haya pasado
     /// por `login_user`. No se persiste: al arrancar se pide PIN, y está bien así.
     sesion: Arc<Mutex<Option<Sesion>>>,
+    /// SEC-SESION: la credencial de la sesión personal en la nube (sólo en la Handy). La misma que
+    /// lleva cada `CloudClient`: se crea una vez en `setup()` y se le pasa a cada cliente. Se pone y
+    /// se quita a la vez que `sesion`, con su cerrojo cogido. Nunca cruza a la webview.
+    credencial: CredencialCompartida,
     /// RI-29: los cobros cuyo ticket original ya ha salido en esta sesión. Volver a imprimirlo
     /// saca una COPIA, que no abre el cajón.
     tickets_impresos: Arc<printing::TicketsImpresos>,
@@ -481,6 +486,54 @@ pub(crate) fn configure_outbox_notifier(app: &AppHandle, db: &Arc<Db>) {
     db.set_outbox_notifier(move || {
         if let Some(sync) = h.try_state::<replicacion::SyncNativo>() { sync.despertar.notify_one(); }
     });
+}
+
+/// SEC-SESION · El cliente de la nube de la Handy: con la credencial de la sesión personal (la del
+/// `AppState`, creada una vez en `setup()`) y con el aviso de que la nube la ha rechazado conectado
+/// a `rechazo_de_la_nube`. Lo usan los dos sitios donde nace un cliente: el arranque y la elección
+/// de modo.
+fn cliente_de_la_nube(
+    app: &AppHandle,
+    app_data_dir: PathBuf,
+    credencial: &CredencialCompartida,
+) -> tpv_application::error::AppResult<CloudClient> {
+    let cliente = CloudClient::new(CLOUD_API_BASE, app_data_dir, credencial.clone())?;
+    let h = app.clone();
+    cliente.al_rechazar_la_sesion(Arc::new(move |rechazo| {
+        let h = h.clone();
+        Box::pin(async move { rechazo_de_la_nube(&h, rechazo).await })
+    }));
+    // Cada petición apunta con qué vínculo sale: un rechazo del enlace que llega tarde, de antes de
+    // volver a vincularlo, no toca el vínculo nuevo.
+    let h = app.clone();
+    cliente.con_el_vinculo(Arc::new(move || socket_handy::vinculo(&h)));
+    Ok(cliente)
+}
+
+/// SEC-SESION · Lo que hace este equipo cuando la nube rechaza su sesión personal o su enlace.
+///
+/// - Cierra la sesión (y olvida la autorización), pero sólo si la credencial puesta sigue siendo
+///   la de la petición rechazada (`cerrar_sesion_si_es`).
+/// - `enlace_caducado`, haya credencial o no: la presencia pasa a «rechazada por el enlace» —la
+///   pantalla ofrece «Vincular de nuevo»— y se corta el socket vivo, que con el enlace caducado no
+///   tiene que seguir abierto (`socket_handy::enlace_caducado`). Sólo si el equipo sigue en el
+///   vínculo con el que salió la petición: lo que llega tarde de antes de volver a vincularlo no
+///   rechaza el vínculo nuevo (sin saber con cuál salió, tampoco: la siguiente petición lo dirá).
+/// - Si ha cerrado una sesión, se lo dice a la pantalla (`sesion:caducada`, con el porqué): vuelve
+///   al login sin pedir otro logout.
+pub(crate) async fn rechazo_de_la_nube(app: &AppHandle, rechazo: RechazoDeSesion) {
+    let cerrada = match app.try_state::<AppState>() {
+        Some(estado) => estado.cerrar_sesion_si_es(rechazo.generacion).await,
+        None => false,
+    };
+    if rechazo.codigo == tpv_contracts::errors::ErrorCode::EnlaceCaducado {
+        if let Some(vinculo) = rechazo.vinculo {
+            socket_handy::enlace_caducado(app, vinculo);
+        }
+    }
+    if cerrada {
+        let _ = app.emit("sesion:caducada", tpv_contracts::login::SesionCaducadaEvento::de(rechazo.codigo));
+    }
 }
 
 /// TRAB-03: construye el cifrador de campo con la DEK guardada en el almacén de secretos.
@@ -610,16 +663,54 @@ impl AppState {
     }
 
     /// Establece la sesión. Sólo la llama `login_user`.
-    pub(crate) async fn iniciar_sesion(&self, s: Sesion) {
-        *self.sesion.lock().await = Some(s);
+    ///
+    /// SEC-SESION: con la credencial de la sesión personal que la nube abrió en el login (sólo en
+    /// la Handy), puesta con el cerrojo de la sesión cogido: un comando no puede pasar el gate como
+    /// una persona y salir a la nube con la credencial de otra.
+    pub(crate) async fn iniciar_sesion(&self, s: Sesion, sesion_personal: Option<TokenSesionPersonal>) {
+        let mut sesion = self.sesion.lock().await;
+        self.credencial
+            .poner(sesion_personal.map(|token| CredencialPersonal::nueva(s.id_usuario.clone(), token)));
+        *sesion = Some(s);
+        drop(sesion);
         self.olvidar_autorizacion();
     }
 
     /// La limpia. La llama el comando `logout` — y con él el cierre por inactividad y el
     /// arranque del frontend, que barre una sesión que hubiera quedado colgada tras un F5.
-    pub(crate) async fn cerrar_sesion(&self) {
-        *self.sesion.lock().await = None;
+    ///
+    /// SEC-SESION: quita también la credencial de la sesión personal y la devuelve, para que el
+    /// logout la cierre en la nube con **ese** token.
+    pub(crate) async fn cerrar_sesion(&self) -> Option<CredencialPersonal> {
+        let mut sesion = self.sesion.lock().await;
+        *sesion = None;
+        let credencial = self.credencial.quitar();
+        drop(sesion);
         self.olvidar_autorizacion();
+        credencial
+    }
+
+    /// SEC-SESION · La nube ha rechazado la sesión personal (o el enlace) con la que salió una
+    /// petición, de esa `generacion` (`None`: salió sin ninguna). Se cierra la sesión sólo si la
+    /// credencial puesta sigue siendo ésa —comparar y quitar con el cerrojo de la sesión cogido—:
+    /// la respuesta tardía de una petición de Ana no echa a Pedro, que acaba de entrar.
+    ///
+    /// Devuelve si había una sesión abierta y se ha cerrado.
+    pub(crate) async fn cerrar_sesion_si_es(&self, generacion: Option<u64>) -> bool {
+        let mut sesion = self.sesion.lock().await;
+        if self.credencial.generacion() != generacion {
+            return false;
+        }
+        self.credencial.quitar();
+        let habia = sesion.take().is_some();
+        drop(sesion);
+        self.olvidar_autorizacion();
+        habia
+    }
+
+    /// El cliente de la nube de la Handy, si lo hay.
+    pub(crate) async fn cliente_nube(&self) -> Option<Arc<CloudClient>> {
+        self.cloud.lock().await.as_ref().cloned()
     }
 
     /* ── PERM-CACHE: cuándo deja de valer la autorización guardada ───────────────────────────
@@ -1044,11 +1135,13 @@ async fn set_device_mode(
 
     // En modo Handy preparamos el cliente HTTP a la nube (no hace red, sólo lo deja listo)
     // para que el cambio de modo sea efectivo sin reiniciar la app.
+    //
+    // SEC-SESION: con la credencial del `AppState`, la única, y no con una nueva: el cliente y la
+    // sesión tienen que ver la misma.
     if args.mode == DeviceMode::Handy {
         let mut c = state.cloud.lock().await;
         if c.is_none() {
-            let client =
-                CloudClient::new(CLOUD_API_BASE, app_data_dir.clone()).map_err(String::from)?;
+            let client = cliente_de_la_nube(&app, app_data_dir.clone(), &state.credencial)?;
             *c = Some(Arc::new(client));
         }
     }
@@ -1167,16 +1260,25 @@ async fn device_reset_mode(
 // Comandos genéricos
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// RI-07: reconstruye una imagen en su formato real y devuelve su ruta relativa.
-#[tauri::command]
-#[specta::specta]
-async fn save_image(app: AppHandle, state: State<'_, AppState>, args: SaveImageArgs) -> Result<String, AppErrorDto> {
-    match args.subfolder.as_str() {
+/// Quién puede guardar o borrar una imagen de esa carpeta: el logo, el administrador; las del
+/// catálogo, quien lo edita; las de los proveedores, quien los gestiona; cualquier otra, quien haya
+/// entrado. El mismo reparto en `save_image` y en `images_delete` (SEC-SESION), y el mismo que pide
+/// la nube al borrar (`DELETE /v1/images/*`).
+async fn exigir_permiso_de_carpeta(state: &AppState, carpeta: &str) -> Result<(), AppErrorDto> {
+    match carpeta {
         "logo" => { state.exigir_rol(&[ADMIN]).await?; },
         "productos" | "categorias" => { state.exigir_permiso("catalogo.editar").await?; },
         "proveedores" => { state.exigir_permiso("proveedores.gestionar").await?; },
         _ => { state.sesion().await?; },
     }
+    Ok(())
+}
+
+/// RI-07: reconstruye una imagen en su formato real y devuelve su ruta relativa.
+#[tauri::command]
+#[specta::specta]
+async fn save_image(app: AppHandle, state: State<'_, AppState>, args: SaveImageArgs) -> Result<String, AppErrorDto> {
+    exigir_permiso_de_carpeta(&state, args.subfolder.as_str()).await?;
 
     let subfolder = normalize_required(&args.subfolder, "Falta la carpeta de la imagen.")?;
     // La carpeta, con un nombre de los que pone la app (OBS-06: sólo se admite un UUID).
@@ -1328,6 +1430,10 @@ async fn images_retry_upload(app: AppHandle, state: State<'_, AppState>, args: t
 
 /// Borra una imagen: del disco local y (best-effort) del bucket R2. Se usa al reemplazar la
 /// imagen de un producto/categoría/proveedor para no dejar huérfanos ni servir caché obsoleta.
+///
+/// SEC-SESION: con el mismo gate por carpeta que `save_image` —borrar la foto de un producto es
+/// cambiar el catálogo—, que la nube vuelve a pedir: en la Handy el borrado sale por el
+/// `CloudClient`, con la sesión personal de quien lo pide.
 #[tauri::command]
 #[specta::specta]
 async fn images_delete(
@@ -1344,6 +1450,9 @@ async fn images_delete(
     if !is_safe_image_rel_path(&rel_path) {
         return Err("La ruta de la imagen no es válida.".into());
     }
+    // `images/{carpeta}/{archivo}`: `is_safe_image_rel_path` ya ha comprobado la forma.
+    let carpeta = rel_path.split('/').nth(1).unwrap_or_default();
+    exigir_permiso_de_carpeta(&state, carpeta).await?;
 
     ColaImagenes::new(&app_data_dir).descartar(&rel_path)?;
     let _ = app.emit("images:queue_changed", ());
@@ -1351,10 +1460,20 @@ async fn images_delete(
     let _ = fs::remove_file(imagenes::destino(&app_data_dir, &rel_path, false)?);
 
     // Borrado remoto (best-effort: si falla por estar offline, el huérfano es inocuo).
-    if let Some(mode_str) = signing_mode(*state.mode.lock().await) {
-        let svc = PairingAdapter::new(app_data_dir.clone());
-        let path = format!("/v1/images/{}", rel_path);
-        let _ = uc_pairing::delete_image(&svc, mode_str, &path).await;
+    let path = format!("/v1/images/{}", rel_path);
+    let modo = *state.mode.lock().await;
+    match modo {
+        Some(DeviceMode::Handy) => {
+            if let Some(cliente) = state.cliente_nube().await {
+                let _ = cliente.delete_json::<serde_json::Value>(&path).await;
+            }
+        }
+        _ => {
+            if let Some(mode_str) = signing_mode(modo) {
+                let svc = PairingAdapter::new(app_data_dir.clone());
+                let _ = uc_pairing::delete_image(&svc, mode_str, &path).await;
+            }
+        }
     }
 
     Ok("OK".into())
@@ -2047,7 +2166,6 @@ pub fn command_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::login::get_today_punch_status,
             commands::login::punch,
             commands::login::complete_initial_setup,
-            commands::login::set_turno_partido_hoy,
             commands::recuperacion_pin::login_recuperar_pin_solicitar,
             commands::recuperacion_pin::login_recuperar_pin_confirmar,
             commands::correo_recuperacion::correo_recuperacion_estado,
@@ -2291,6 +2409,8 @@ pub fn command_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<tpv_contracts::reservas_web::RecogidasReservaWebInput>()
         .typ::<tpv_contracts::reservas_web::AvisoReservaWebInput>()
         .typ::<tpv_contracts::socket_handy::AvisoSocketHandy>()
+        // SEC-SESION: el evento `sesion:caducada`.
+        .typ::<tpv_contracts::login::SesionCaducadaEvento>()
         .typ::<tpv_contracts::sync::BootstrapSnapshot>()
         .typ::<tpv_contracts::sync::ResumenNube>()
         .typ::<tpv_contracts::sync::ComandaReplicada>()
@@ -2635,10 +2755,14 @@ pub fn run() {
                 None
             };
 
+            // SEC-SESION: la credencial de la sesión personal, UNA para todo el proceso: la del
+            // `AppState` y la de cada `CloudClient` que se construya (aquí o al elegir el modo).
+            let credencial = CredencialCompartida::default();
+
             // En modo Handy dejamos preparado el cliente HTTP a la nube (sin BD local).
             let cloud_opt: Option<Arc<CloudClient>> = if mode == Some(DeviceMode::Handy) {
                 Some(Arc::new(
-                    CloudClient::new(CLOUD_API_BASE, app_data_dir.clone())
+                    cliente_de_la_nube(handle, app_data_dir.clone(), &credencial)
                         .expect("Error creando CloudClient"),
                 ))
             } else {
@@ -2652,6 +2776,7 @@ pub fn run() {
                 mode_sync,
                 // Se arranca SIN sesión: la app siempre pide PIN al abrirse.
                 sesion: Arc::new(Mutex::new(None)),
+                credencial,
                 tickets_impresos: Arc::new(printing::TicketsImpresos::default()),
                 autorizacion: Arc::default(),
                 avisar_notificaciones: notificador::avisar_con_evento(handle.clone()),
@@ -2972,6 +3097,7 @@ mod tests_sesion_y_permisos {
             mode: Arc::new(Mutex::new(Some(DeviceMode::Tpv))),
             mode_sync: Arc::new(std::sync::RwLock::new(Some(DeviceMode::Tpv))),
             sesion: Arc::new(Mutex::new(None)),
+            credencial: CredencialCompartida::default(),
             tickets_impresos: Arc::new(printing::TicketsImpresos::default()),
             autorizacion: Arc::default(),
             avisar_notificaciones: Arc::new(|| {}),
@@ -2993,7 +3119,7 @@ mod tests_sesion_y_permisos {
         w.raw().execute("INSERT INTO Roles (ID_Rol,Nombre_Rol) VALUES (?1,?1) ON CONFLICT(Nombre_Rol) DO NOTHING", vec![Value::Text(rol.into())]).await.unwrap();
         w.raw().execute("INSERT INTO Usuarios (ID_Usuario,ID_Rol,Email,Password_Hash,Nombre,Estado) VALUES ('u-1',(SELECT ID_Rol FROM Roles WHERE Nombre_Rol=?1),'gate@test','hash','Gate','Activo') ON CONFLICT(ID_Usuario) DO UPDATE SET ID_Rol=excluded.ID_Rol", vec![Value::Text(rol.into())]).await.unwrap();
         drop(w);
-        st.iniciar_sesion(sesion_de(rol)).await;
+        st.iniciar_sesion(sesion_de(rol), None).await;
     }
 
     #[tokio::test]
@@ -3119,6 +3245,67 @@ mod tests_sesion_y_permisos {
         assert!(st.exigir_rol(&[ADMIN]).await.is_err());
     }
 
+    /* ── SEC-SESION: la credencial de la sesión personal en la nube ──────────────────────────── */
+
+    fn token(t: &str) -> Option<TokenSesionPersonal> {
+        Some(TokenSesionPersonal::new(t))
+    }
+
+    /// La pone el login y la quita el logout, a la vez que la sesión, y el cliente de la nube ve
+    /// la misma: no hay otra.
+    #[tokio::test]
+    async fn la_credencial_se_pone_y_se_quita_con_la_sesion_y_el_cliente_ve_la_misma() {
+        let st = estado().await;
+        let cliente = CloudClient::new("http://127.0.0.1:1", std::env::temp_dir(), st.credencial.clone()).unwrap();
+        assert_eq!(cliente.id_usuario_de_la_sesion(), None);
+
+        st.iniciar_sesion(sesion_de("Camarero"), token("token-de-ana")).await;
+        assert_eq!(cliente.id_usuario_de_la_sesion().as_deref(), Some("u-1"), "tras el login va la cabecera");
+
+        let quitada = st.cerrar_sesion().await.expect("el logout la devuelve para cerrarla en la nube");
+        assert_eq!(quitada.token(), &TokenSesionPersonal::new("token-de-ana"));
+        assert_eq!(cliente.id_usuario_de_la_sesion(), None, "tras el logout ya no va");
+        assert!(st.cerrar_sesion().await.is_none(), "cerrar dos veces no devuelve nada que cerrar");
+
+        // La Main (sin sesión personal) entra y sale igual.
+        st.iniciar_sesion(sesion_de("Camarero"), None).await;
+        assert_eq!(cliente.id_usuario_de_la_sesion(), None);
+        assert!(st.cerrar_sesion().await.is_none());
+    }
+
+    /// Ana sale, Pedro entra, y llega el `sesion_caducada` de una petición de Ana: no echa a Pedro.
+    /// Sólo se cierra la sesión si la credencial puesta es la de la petición rechazada.
+    #[tokio::test]
+    async fn un_rechazo_de_una_credencial_anterior_no_cierra_la_sesion_actual() {
+        let st = estado().await;
+        iniciar(&st, ADMIN).await;
+        st.iniciar_sesion(sesion_de(ADMIN), token("token-de-ana")).await;
+        let de_ana = st.credencial.generacion();
+        st.iniciar_sesion(sesion_de(ADMIN), token("token-de-pedro")).await;
+        let de_pedro = st.credencial.generacion();
+        assert_ne!(de_ana, de_pedro);
+
+        assert!(!st.cerrar_sesion_si_es(de_ana).await, "lo de Ana no cierra a Pedro");
+        assert!(!st.cerrar_sesion_si_es(None).await, "una petición sin sesión personal tampoco");
+        assert!(st.sesion().await.is_ok());
+        assert_eq!(st.credencial.generacion(), de_pedro);
+
+        assert!(st.cerrar_sesion_si_es(de_pedro).await, "la suya sí");
+        assert!(st.sesion().await.is_err());
+        assert_eq!(st.credencial.generacion(), None);
+        assert!(!st.cerrar_sesion_si_es(None).await, "ya no hay sesión que cerrar");
+    }
+
+    /// Sin sesión personal puesta (un worker que no la daba), un `enlace_caducado` de una petición
+    /// que salió sin ella cierra la sesión: el enlace es del aparato.
+    #[tokio::test]
+    async fn sin_credencial_el_rechazo_de_una_peticion_sin_ella_cierra_la_sesion() {
+        let st = estado().await;
+        iniciar(&st, ADMIN).await;
+        assert!(st.cerrar_sesion_si_es(None).await);
+        assert!(st.sesion().await.is_err());
+    }
+
     /* ── `exigir_rol_si_hay_sesion`: el gate de las pantallas de arranque ──────────────────── */
 
     /// Sin sesión pasa, y esto NO es un descuido. A `device_reset_mode` se llega también desde la
@@ -3169,6 +3356,7 @@ mod tests_autorizacion_guardada {
             mode: Arc::new(Mutex::new(Some(DeviceMode::Tpv))),
             mode_sync: Arc::new(std::sync::RwLock::new(Some(DeviceMode::Tpv))),
             sesion: Arc::new(Mutex::new(None)),
+            credencial: CredencialCompartida::default(),
             tickets_impresos: Arc::new(printing::TicketsImpresos::default()),
             autorizacion: Arc::default(),
             avisar_notificaciones: Arc::new(|| {}),
@@ -3184,7 +3372,7 @@ mod tests_autorizacion_guardada {
 
     async fn entrar(st: &AppState, rol: &str, iniciada_en: i64) {
         poner_rol(st, rol).await;
-        st.iniciar_sesion(Sesion { id_usuario: "u-1".into(), id_trabajador: None, rol: rol.into(), iniciada_en }).await;
+        st.iniciar_sesion(Sesion { id_usuario: "u-1".into(), id_trabajador: None, rol: rol.into(), iniciada_en }, None).await;
     }
 
     fn cambio(tablas: &[&str]) -> CambioReplicado {
@@ -3259,7 +3447,7 @@ mod tests_autorizacion_guardada {
         // La misma persona vuelve a entrar con otro rol: la sesión nueva no hereda nada.
         poner_rol(&st, ADMIN).await;
         assert!(st.exigir_rol(&[ADMIN]).await.is_err(), "sigue valiendo lo guardado de esta sesión");
-        st.iniciar_sesion(Sesion { id_usuario: "u-1".into(), id_trabajador: None, rol: ADMIN.into(), iniciada_en: 2 }).await;
+        st.iniciar_sesion(Sesion { id_usuario: "u-1".into(), id_trabajador: None, rol: ADMIN.into(), iniciada_en: 2 }, None).await;
         assert!(st.exigir_rol(&[ADMIN]).await.is_ok());
 
         st.cerrar_sesion().await;
@@ -3320,6 +3508,7 @@ mod tests_solo_en_la_main {
             mode: Arc::new(Mutex::new(modo)),
             mode_sync: Arc::new(std::sync::RwLock::new(modo)),
             sesion: Arc::new(Mutex::new(None)),
+            credencial: CredencialCompartida::default(),
             tickets_impresos: Arc::new(printing::TicketsImpresos::default()),
             autorizacion: Arc::default(),
             avisar_notificaciones: Arc::new(|| {}),
@@ -3579,6 +3768,52 @@ mod tests_exenciones_del_gate {
         assert!(comando.contains("imagenes::MAX_BYTES"));
     }
 
+    /// SEC-SESION: borrar una imagen pide lo mismo que guardarla en esa carpeta —borrar la foto de
+    /// un producto es cambiar el catálogo—, antes de tocar nada; y en la Handy sale por el cliente
+    /// de la nube, con la sesión personal, que la nube vuelve a comprobar.
+    #[test]
+    fn borrar_una_imagen_pide_lo_mismo_que_guardarla() {
+        let fuente = include_str!("lib.rs");
+        let gate = fuente.split("async fn exigir_permiso_de_carpeta(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        for exigencia in [
+            r#""logo" => { state.exigir_rol(&[ADMIN])"#,
+            r#""productos" | "categorias" => { state.exigir_permiso("catalogo.editar")"#,
+            r#""proveedores" => { state.exigir_permiso("proveedores.gestionar")"#,
+            "_ => { state.sesion().await?; }",
+        ] {
+            assert!(gate.contains(exigencia), "falta `{exigencia}` en el gate por carpeta");
+        }
+        let guardar = fuente.split("async fn save_image(").nth(1).unwrap().split("/// Drena").next().unwrap();
+        assert!(guardar.contains("exigir_permiso_de_carpeta(&state, args.subfolder.as_str()).await?"));
+        let borrar = fuente.split("async fn images_delete(").nth(1).unwrap().split("/// Garantiza").next().unwrap();
+        let exige = borrar.find("exigir_permiso_de_carpeta(&state, carpeta).await?").expect("images_delete exige el permiso de la carpeta");
+        assert!(exige < borrar.find("ColaImagenes::new").unwrap() && exige < borrar.find("fs::remove_file").unwrap(), "antes de tocar nada");
+        let handy = borrar.split("Some(DeviceMode::Handy) =>").nth(1).expect("la rama de la Handy").split("_ =>").next().unwrap();
+        assert!(handy.contains("cliente.delete_json") && !handy.contains("delete_image"), "en la Handy, por el cliente de la nube: {handy}");
+    }
+
+    /// SEC-SESION: la credencial de la sesión personal es UNA por proceso. Se crea en `setup()` y
+    /// todo cliente de la nube nace por `cliente_de_la_nube` con la del `AppState`: uno con la suya
+    /// propia mandaría peticiones con una sesión distinta de la que mira el gate.
+    #[test]
+    fn la_credencial_de_la_sesion_personal_es_una_para_todo_el_proceso() {
+        let fuente = include_str!("lib.rs");
+        let nace = fuente.split("fn cliente_de_la_nube(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(nace.contains("CloudClient::new(CLOUD_API_BASE, app_data_dir, credencial.clone())"));
+        assert!(nace.contains("al_rechazar_la_sesion("), "con el aviso de rechazo conectado");
+        assert!(
+            nace.contains("con_el_vinculo(Arc::new(move || socket_handy::vinculo(&h)))"),
+            "y con el vínculo con el que sale cada petición, para que un rechazo tardío no toque el nuevo"
+        );
+        let produccion = fuente.split("#[cfg(test)]\nmod tests_espacio_de_secretos").next().unwrap();
+        assert_eq!(produccion.matches("CloudClient::new(").count(), 1, "sólo `cliente_de_la_nube` construye clientes");
+        let setup = produccion.split(".setup(|app|").nth(1).unwrap();
+        assert_eq!(setup.matches("CredencialCompartida::default()").count(), 1);
+        assert!(setup.contains("cliente_de_la_nube(handle, app_data_dir.clone(), &credencial)"));
+        let modo = produccion.split("async fn set_device_mode(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(modo.contains("cliente_de_la_nube(&app, app_data_dir.clone(), &state.credencial)"));
+    }
+
 
     #[test]
     fn los_comandos_de_recuperacion_no_pueden_exigir_sesion() {
@@ -3688,6 +3923,11 @@ mod tests_exenciones_del_gate {
                 "device_hora_para_firmar",
                 "daba a la pantalla, sin sesión, la hora de la nube para firmar con ella; la pantalla \
                  no firma nada: el emparejamiento y el saludo los firma Rust con esa hora (PROD-04)",
+            ),
+            (
+                "set_turno_partido_hoy",
+                "cambiaba el turno partido de cualquiera sin PIN, con el usuario de los argumentos; \
+                 la casilla va en `punch`, con el PIN y su freno (SEC-SESION)",
             ),
         ] {
             // Un porqué partido en dos líneas sin su `\` arrastra la sangría de la segunda.
@@ -3925,6 +4165,22 @@ mod tests_exenciones_del_gate {
             fuente.contains("cerrar_sesion"),
             "debe existir el comando `logout` que la limpia"
         );
+    }
+
+    /// SEC-SESION: el logout de la Handy cierra también la sesión personal en la nube, con el token
+    /// que acaba de quitar (no con el que haya puesto cuando salga), y sin esperar a la nube: el
+    /// logout no falla nunca. La credencial la instala el login con la sesión.
+    #[test]
+    fn el_logout_de_la_handy_cierra_la_sesion_en_la_nube() {
+        let fuente = include_str!("commands/login.rs");
+        let logout = fuente.split("pub async fn logout(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        assert!(logout.contains("if let Some(credencial) = state.cerrar_sesion().await"), "saca la credencial al cerrar: {logout}");
+        assert!(logout.contains("tauri::async_runtime::spawn("), "sin bloquear: {logout}");
+        assert!(logout.contains("uc::cerrar_sesion_personal(repo.as_ref(), credencial.token())"), "con ese token: {logout}");
+        assert!(logout.contains("Ok(())") && !logout.contains("?;"), "no falla nunca: {logout}");
+
+        let login = fuente.split("pub async fn login_user(").nth(1).unwrap().split("#[tauri::command]").next().unwrap();
+        assert!(login.contains("concedido.sesion_personal"), "el login instala la credencial con la sesión: {login}");
     }
 }
 

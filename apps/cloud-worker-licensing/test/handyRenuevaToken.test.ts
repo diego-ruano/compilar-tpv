@@ -44,7 +44,7 @@ async function clave(relleno: number) {
 
 /** Un bar con su licencia activada en la Main y una Handy vinculada. */
 async function escenario<T>(
-	opciones: { pubDeLaHandy: string; handyRevocadaMs?: number },
+	opciones: { pubDeLaHandy: string; handyRevocadaMs?: number; enlaceHastaMs?: number | null },
 	prueba: (central: CentralDePrueba) => Promise<T>,
 ): Promise<T> {
 	const central = await centralDePrueba();
@@ -62,12 +62,13 @@ async function escenario<T>(
 	);
 	await filasDe(
 		central,
-		`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, revoked_at_ms)
-		 VALUES (?, ?, 'handy', ?, 'ed25519', ?);`,
+		`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, revoked_at_ms, enlace_hasta_ms)
+		 VALUES (?, ?, 'handy', ?, 'ed25519', ?, ?);`,
 		LA_HANDY,
 		TENANT,
 		opciones.pubDeLaHandy,
 		opciones.handyRevocadaMs ?? null,
+		opciones.enlaceHastaMs === undefined ? Date.now() + 8 * 60 * 60 * 1000 : opciones.enlaceHastaMs,
 	);
 	return prueba(central);
 }
@@ -134,6 +135,23 @@ describe("una Handy renueva su token", () => {
 			const res = await renovar(central, LA_HANDY, otra.seed);
 			expect(res.status).toBe(401);
 			expect(((await res.json()) as any).error).toBe("bad_device_signature");
+		});
+	});
+
+	// SEC-SESION: el enlace para trabajar se renueva volviendo a vincular la Handy en la Main, no
+	// renovando su token (que es de 30 días): `/refresh` ni lo alarga ni lo mira.
+	it.each([
+		["vigente", Date.now() + 2 * 60 * 60 * 1000],
+		["vencido", Date.now() - 60 * 60 * 1000],
+		["que no tiene", null],
+	] as const)("renovar el token no toca el enlace %s", async (_como, enlace) => {
+		const { seed, pub } = await clave(3);
+		await escenario({ pubDeLaHandy: pub, enlaceHastaMs: enlace }, async (central) => {
+			const res = await renovar(central, LA_HANDY, seed);
+			expect(res.status).toBe(200);
+			expect(typeof ((await res.json()) as any).token).toBe("string");
+			const [fila] = await filasDe(central, `SELECT enlace_hasta_ms FROM devices WHERE device_id = ?;`, LA_HANDY);
+			expect(fila.enlace_hasta_ms).toBe(enlace);
 		});
 	});
 

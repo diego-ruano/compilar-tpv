@@ -229,6 +229,10 @@ type Caso = {
 	filas: () => Promise<any[]>;
 	/** Con `clave`, la `X-Idempotency-Key` de un reintento. */
 	fichar: (tipo: "entrada" | "salida", clave?: string) => Promise<Response>;
+	/** Un POST firmado como el del cliente Rust, con el cuerpo que se diga. */
+	pedir: (ruta: string, cuerpo: unknown, clave?: string) => Promise<Response>;
+	/** La casilla del turno partido de hoy (`null` sin fila). */
+	casilla: () => Promise<number | null>;
 };
 
 /**
@@ -269,11 +273,15 @@ async function escenario<R>(nombre: string, prueba: (c: Caso) => Promise<R>): Pr
 					.exec(`SELECT Parte, Hora_Salida IS NOT NULL AS cerrado, Estado FROM Fichajes WHERE ID_Usuario = 'u-1' ORDER BY Parte;`)
 					.toArray();
 
+			const casilla = async () =>
+				(hub.state.storage.sql
+					.exec(`SELECT Turno_Partido AS p FROM Fichaje_Dia WHERE ID_Usuario = 'u-1' AND Fecha = date('now','localtime');`)
+					.toArray()[0] as any)?.p ?? null;
+
 			/** Una petición firmada como la del cliente Rust, con la hora real del equipo. */
-			const fichar = async (tipo: "entrada" | "salida", clave: string = crypto.randomUUID()) => {
+			const pedir = async (ruta: string, datos: unknown, clave: string = crypto.randomUUID()) => {
 				const token = await firmarSesion(env, { tenantId, deviceId: HANDY, licHash: LIC_HASH }, { rol: "handy" });
-				const ruta = "/v1/login/punch";
-				const cuerpo = new TextEncoder().encode(JSON.stringify({ id_usuario: "u-1", pin: PIN, tipo }));
+				const cuerpo = new TextEncoder().encode(JSON.stringify(datos));
 				const ts = Date.now();
 				const mensaje = ["DEVICE_PROOF", ts, "POST", ruta, await sha256HexStr(token), await sha256HexBytes(cuerpo)].join("\n");
 				const firma = bytesToB64(await ed.signAsync(new TextEncoder().encode(mensaje), seed));
@@ -294,8 +302,10 @@ async function escenario<R>(nombre: string, prueba: (c: Caso) => Promise<R>): Pr
 				await waitOnExecutionContext(ctx);
 				return res;
 			};
+			const fichar = (tipo: "entrada" | "salida", clave?: string) =>
+				pedir("/v1/login/punch", { id_usuario: "u-1", pin: PIN, tipo }, clave);
 
-			return prueba({ filas, fichar });
+			return prueba({ filas, fichar, pedir, casilla });
 		},
 		{ central },
 	);
@@ -365,6 +375,81 @@ describe("TRA-INC-04 · POST /v1/login/punch cuando fichan dos equipos", () => {
 			expect(reintento.status).toBe(200);
 			expect(await reintento.json()).toEqual(await primera.json());
 			expect(await filas()).toEqual([{ Parte: 1, cerrado: 1, Estado: "CERRADO" }]);
+		});
+	});
+});
+
+describe("SEC-SESION (9.8) · POST /v1/login/punch lleva el turno partido", () => {
+	const NO_SE_QUITA = "No puedes quitar el turno partido: ya hay un segundo tramo registrado";
+
+	it("la segunda entrada con «Partido» marcado en el mismo fichaje entra", async () => {
+		await escenario("partido-segunda-entrada", async ({ filas, pedir, fichar, casilla }) => {
+			expect((await fichar("entrada")).status).toBe(200);
+			expect((await fichar("salida")).status).toBe(200);
+
+			const r = await pedir("/v1/login/punch", { id_usuario: "u-1", pin: PIN, tipo: "entrada", turno_partido: true });
+			expect(r.status).toBe(200);
+			expect(await r.json()).toMatchObject({ turno_partido: 1 });
+			expect(await casilla()).toBe(1);
+			expect(await filas()).toEqual([
+				{ Parte: 1, cerrado: 1, Estado: "CERRADO" },
+				{ Parte: 2, cerrado: 0, Estado: "ABIERTO" },
+			]);
+		});
+	});
+
+	it("tras la primera salida se quita sola, sin fichaje, y entonces no hay segunda entrada", async () => {
+		await escenario("partido-quitar-sola", async ({ pedir, fichar, casilla }) => {
+			const marcar = await pedir("/v1/login/punch", { id_usuario: "u-1", pin: PIN, tipo: "entrada", turno_partido: true });
+			expect(marcar.status).toBe(200);
+			expect((await fichar("salida")).status).toBe(200);
+
+			const r = await pedir("/v1/login/punch", { id_usuario: "u-1", pin: PIN, turno_partido: false });
+			expect(r.status).toBe(200);
+			expect(await r.json()).toMatchObject({ turno_partido: 0 });
+			expect(await casilla()).toBe(0);
+
+			const otra = await fichar("entrada");
+			expect(otra.status).toBe(409);
+			expect(await otra.json()).toEqual({ ok: false, code: "conflict", error: SIN_TURNO_PARTIDO });
+		});
+	});
+
+	it("con la segunda parte no se quita: 409 con la frase de la Main, y la salida que la llevaba no entra", async () => {
+		await escenario("partido-no-se-quita", async ({ filas, pedir, fichar, casilla }) => {
+			await pedir("/v1/login/punch", { id_usuario: "u-1", pin: PIN, tipo: "entrada", turno_partido: true });
+			expect((await fichar("salida")).status).toBe(200);
+			expect((await fichar("entrada")).status).toBe(200);
+
+			for (const cuerpo of [
+				{ id_usuario: "u-1", pin: PIN, turno_partido: false },
+				{ id_usuario: "u-1", pin: PIN, tipo: "salida", turno_partido: false },
+			]) {
+				const r = await pedir("/v1/login/punch", cuerpo);
+				expect(r.status).toBe(409);
+				expect(await r.json()).toEqual({ ok: false, code: "conflict", error: NO_SE_QUITA });
+			}
+			expect(await casilla()).toBe(1);
+			expect(await filas()).toEqual([
+				{ Parte: 1, cerrado: 1, Estado: "CERRADO" },
+				{ Parte: 2, cerrado: 0, Estado: "ABIERTO" },
+			]);
+		});
+	});
+
+	it("la casilla sola también pide el PIN: con uno malo no cambia nada", async () => {
+		await escenario("partido-con-pin", async ({ pedir, casilla }) => {
+			const r = await pedir("/v1/login/punch", { id_usuario: "u-1", pin: "0000", turno_partido: true });
+			expect(r.status).toBe(401);
+			expect(await casilla()).toBe(null);
+		});
+	});
+
+	it("la ruta aparte, que no pedía el PIN, ya no existe", async () => {
+		await escenario("partido-sin-ruta", async ({ pedir, casilla }) => {
+			const r = await pedir("/v1/login/turno-partido", { id_usuario: "u-1", turno_partido: true });
+			expect(r.status).toBe(404);
+			expect(await casilla()).toBe(null);
 		});
 	});
 });

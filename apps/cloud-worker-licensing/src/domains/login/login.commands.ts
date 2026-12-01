@@ -10,55 +10,6 @@ export type BuiltCommand = {
 	cloudPayload: any;
 };
 
-/**
- * El turno partido de un día. `fecha` es la fecha efectiva, ya resuelta por la ruta: la que trae la
- * petición o, sin ella, «hoy» de quien la manda.
- *
- * Va como paso `value` y el resultado es `{ fecha, cambiados }`: el DO guarda los literales de los
- * pasos `value` en el `Result_Json` desde el primer intento, así que un reintento con la misma
- * `X-Idempotency-Key` recupera el día que se escribió aunque haya pasado la medianoche; `cambiados`
- * sólo está si el resultado guardado se llegó a refinar. La ruta mira el estado de ESE día
- * cuando no lo está (`decidirPorEstado`; salió en AUD-26). El `cloudPayload` sigue siendo la
- * petición tal cual: es lo que firma el reintento como el mismo.
- */
-export function setTurnoPartido(
-	input: {
-		id_usuario: string;
-		fecha: string | null;
-		turno_partido: boolean;
-	},
-	fecha: string,
-): BuiltCommand {
-	const FECHA = { $ref: "fecha" } as const;
-	return {
-		commandName: "set_turno_partido_hoy",
-		command: {
-			type: "tenantDb.transaction",
-			payload: {
-				steps: [
-					{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
-					{
-						kind: "execute",
-						saveAs: "cambiados",
-						sql: `
-							INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido)
-							SELECT ?1, ?2, ?3
-							WHERE ?3=1 OR NOT EXISTS (
-								SELECT 1 FROM Fichajes
-								WHERE ID_Usuario=?1 AND Fecha=?2 AND Parte=2
-							)
-							ON CONFLICT(ID_Usuario, Fecha) DO UPDATE SET
-								Turno_Partido = excluded.Turno_Partido;
-						`,
-						args: [input.id_usuario, FECHA, input.turno_partido ? 1 : 0],
-					},
-				],
-			},
-		},
-		cloudPayload: input,
-	};
-}
-
 // REV-06: y aquí estaba `completeInitialSetup`, el comando que aquella ruta aplicaba. El setup
 // inicial lo escribe la Main en su SQLite y sube por el outbox, que es el camino de verdad.
 
@@ -82,6 +33,8 @@ export const FRASES_FICHAJE = {
 	cambiado: "El fichaje ha cambiado en otro equipo. Vuelve a intentarlo.",
 	salidaYaFichada: "La salida ya está fichada.",
 	sinAbierto: "No hay fichaje abierto para cerrar (primero ficha entrada).",
+	// SEC-SESION (9.8): la de `validar_cambio_turno_partido` (`tpv-domain/src/login.rs`).
+	partidoConSegundaParte: "No puedes quitar el turno partido: ya hay un segundo tramo registrado",
 } as const;
 
 /** La jornada en curso de `?1` (RI-05: `INICIO_MAS_ANTIGUO`), como `getOpenPunch`. */
@@ -101,12 +54,84 @@ function guarda(sql: string, args: unknown[], frase: string) {
 	return { kind: "guard", sql, args, error: frase, status: 409 };
 }
 
+/**
+ * SEC-SESION (9.8) · La casilla del turno partido del día `fecha` (el `$ref` del paso `value` del
+ * comando), en el lote del fichaje y DELANTE de sus guardas: marcar «Partido» al fichar la segunda
+ * entrada entra, y no choca con «Hoy no tienes turno partido». Sin `partido` (`null`), nada.
+ *
+ * Quitarla con una segunda parte registrada no se puede: lo dice la guarda, con la frase de la Main,
+ * y el lote entero se deshace, el fichaje incluido. La sentencia lleva la misma condición, como la de
+ * la Main (`escribir_turno_partido`): lo que se replica lo aplica la Main con sus datos, y allí puede
+ * haber una segunda parte que aquí todavía no está.
+ */
+function pasosDelTurnoPartido(usuario: string, partido: boolean | null): any[] {
+	if (partido === null) return [];
+	const args = [usuario, { $ref: "fecha" }, partido ? 1 : 0];
+	return [
+		guarda(`SELECT ?3 = 1 OR NOT EXISTS (${PARTE(2)});`, args, FRASES_FICHAJE.partidoConSegundaParte),
+		{
+			kind: "execute",
+			sql: `
+				INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido)
+				SELECT ?1, ?2, ?3
+				WHERE ?3 = 1 OR NOT EXISTS (${PARTE(2)})
+				ON CONFLICT(ID_Usuario, Fecha) DO UPDATE SET
+					Turno_Partido = excluded.Turno_Partido;
+			`,
+			args,
+		},
+	];
+}
+
+/**
+ * La petición tal cual, sin lo que la ruta lee de la base: es lo que firma el reintento como el mismo,
+ * y el de una entrada que ya entró leería otra parte. `turno_partido` sólo si viene, para que la de un
+ * fichaje sin casilla siga siendo la de siempre.
+ */
+function laPeticion(usuario: string, tipo: "entrada" | "salida" | null, partido: boolean | null) {
+	return {
+		id_usuario: usuario,
+		...(tipo === null ? {} : { tipo }),
+		...(partido === null ? {} : { turno_partido: partido }),
+	};
+}
+
+/**
+ * SEC-SESION (9.8) · Sólo la casilla del turno partido, sin fichaje: cuando ya no queda ninguno que la
+ * lleve (desmarcarla tras la salida de la primera parte). `fecha` es la de la jornada en curso o, sin
+ * ella, la de hoy de quien ficha; va en un paso `value`, así que el reintento con la misma clave
+ * recupera el día que se escribió aunque haya pasado la medianoche.
+ */
+export function punchTurnoPartido(input: {
+	id_usuario: string;
+	turno_partido: boolean;
+	fecha: string;
+}): BuiltCommand {
+	const { id_usuario: usuario, turno_partido: partido, fecha } = input;
+	return {
+		commandName: "punch",
+		command: {
+			type: "tenantDb.transaction",
+			payload: {
+				steps: [
+					{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+					...pasosDelTurnoPartido(usuario, partido),
+				],
+			},
+		},
+		cloudPayload: laPeticion(usuario, null, partido),
+	};
+}
+
 export function punchEntrada(input: {
 	id_usuario: string;
 	fecha: string;
 	parte: number;
+	/** SEC-SESION (9.8): la casilla del turno partido de hoy, en el mismo lote; `null`, sin tocarla. */
+	turno_partido?: boolean | null;
 }): BuiltCommand {
 	const { id_usuario: usuario, fecha, parte } = input;
+	const partido = input.turno_partido ?? null;
 	// TRAB-07: el UUID se genera aqui, en un paso `value`, y entra en el INSERT. `ID_Fichaje` es
 	// TEXT PRIMARY KEY sin DEFAULT y en SQLite una PK de texto ADMITE NULL: omitirla no daba error,
 	// creaba el fichaje sin clave y luego la salida (WHERE ID_Fichaje = ?) no casaba ninguna fila,
@@ -116,6 +141,8 @@ export function punchEntrada(input: {
 		// El día de la jornada, con el resultado: el reintento lo recupera aunque llegue pasada la
 		// medianoche, y la ruta devuelve el estado de ESE día.
 		{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+		// SEC-SESION (9.8): la casilla antes que las guardas, que ya la ven como queda.
+		...pasosDelTurnoPartido(usuario, partido),
 		// En el orden en que lo mira la Main. RI-05: el abierto que bloquea puede ser de ayer.
 		guarda(`SELECT NOT EXISTS (${EN_CURSO});`, [usuario], FRASES_FICHAJE.abierto),
 		guarda(
@@ -154,25 +181,28 @@ export function punchEntrada(input: {
 	return {
 		commandName: "punch",
 		command: { type: "tenantDb.transaction", payload: { steps } },
-		// La petición tal cual, sin lo que la ruta lee de la base: es lo que firma el reintento como
-		// el mismo, y el de una entrada que ya entró leería otra parte.
-		cloudPayload: { id_usuario: usuario, tipo: "entrada" },
+		cloudPayload: laPeticion(usuario, "entrada", partido),
 	};
 }
 
 /**
  * La salida de la jornada en curso, `id_fichaje`, que la ruta ha leído (`null` si no había ninguna:
  * el lote lo dice con su frase, o el gate contesta lo guardado si es el reintento de una que ya
- * entró). `fecha` es la de esa jornada, la que se devuelve.
+ * entró). `fecha` es la de esa jornada, la que se devuelve, y la de la casilla del turno partido si
+ * viene (SEC-SESION 9.8; sin jornada en curso, la de hoy, y el lote no entra).
  */
 export function punchSalida(input: {
 	id_usuario: string;
 	id_fichaje: string | null;
 	fecha: string;
+	turno_partido?: boolean | null;
 }): BuiltCommand {
 	const { id_usuario: usuario, id_fichaje: fichaje, fecha } = input;
+	const partido = input.turno_partido ?? null;
 	const steps: any[] = [
 		{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+		// SEC-SESION (9.8): la casilla antes que las guardas, como en la Main.
+		...pasosDelTurnoPartido(usuario, partido),
 		// Sin jornada en curso: si la salida la acaba de fichar otro equipo, se dice eso, y no que
 		// fiche primero la entrada.
 		guarda(
@@ -206,6 +236,6 @@ export function punchSalida(input: {
 	return {
 		commandName: "punch",
 		command: { type: "tenantDb.transaction", payload: { steps } },
-		cloudPayload: { id_usuario: usuario, tipo: "salida" },
+		cloudPayload: laPeticion(usuario, "salida", partido),
 	};
 }

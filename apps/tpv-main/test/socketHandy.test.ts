@@ -119,7 +119,8 @@ describe("presentación del socket Handy nativo", () => {
     });
     it("el botón pide un reintento nativo sin recrear los observadores", async () => {
         const socket = iniciarSocketHandy("handy")!; await asentar(); socket.reconectarSiHaceFalta(true); await asentar();
-        expect(h.invoke).toHaveBeenLastCalledWith("handy_socket_reintentar", {forzar: true}); expect(h.listen).toHaveBeenCalledTimes(2); socket.detener();
+        // Tres observadores: la presencia, los avisos y la sesión caducada (SEC-SESION).
+        expect(h.invoke).toHaveBeenLastCalledWith("handy_socket_reintentar", {forzar: true}); expect(h.listen).toHaveBeenCalledTimes(3); socket.detener();
     });
     it("desmontar no cierra el servicio y limpia registros que llegan tarde", async () => {
         const socket = iniciarSocketHandy("handy")!; socket.detener(); await asentar();
@@ -131,7 +132,7 @@ describe("presentación del socket Handy nativo", () => {
         const socket = iniciarSocketHandy("handy")!; await asentar();
         expect(h.listeners.size).toBe(0); expect(h.invoke).not.toHaveBeenCalled(); expect(useMainPresence.getState().mainOnline).toBeNull();
         socket.reconectarSiHaceFalta(true); await asentar();
-        expect(h.listeners.size).toBe(2); expect(useMainPresence.getState().mainOnline).toBe(true); socket.detener();
+        expect(h.listeners.size).toBe(3); expect(useMainPresence.getState().mainOnline).toBe(true); socket.detener();
     });
     it("recupera cambios perdidos al reconectar y al volver a observar el servicio", async () => {
         let socket = iniciarSocketHandy("handy")!; await asentar();
@@ -159,5 +160,33 @@ describe("presentación del socket Handy nativo", () => {
         expect(useAuth.getState().idUsuario).toBeNull(); expect(queryClient.getQueryData(["clientes"])).toBeUndefined();
         expect(useBusinessSettings.getState().business_name).toBe("TPV"); expect(useMainPresence.getState().mainOnline).toBeNull();
         expect(h.invoke.mock.calls.map(([nombre]) => nombre)).toEqual(["handy_socket_estado"]); socket.detener();
+    });
+    it("SEC-SESION: la sesión que la nube da por caducada vuelve al login con el motivo, sin otro logout nativo", async () => {
+        const socket = iniciarSocketHandy("handy")!; await asentar();
+        useAuth.setState({role: "Camarero", idUsuario: "usuario-a", motivoCierre: null});
+        queryClient.setQueryData(["mesas"], ["mesa-1"]);
+        h.listeners.get("sesion:caducada")!({payload: {codigo: "sesion_caducada", mensaje: "Tu sesión ha caducado. Vuelve a entrar."}});
+        expect(useAuth.getState().role).toBe(""); expect(useAuth.getState().idUsuario).toBeNull();
+        expect(useAuth.getState().motivoCierre).toBe("Tu sesión ha caducado. Vuelve a entrar.");
+        expect(queryClient.getQueryData(["mesas"])).toBeUndefined();
+        // Rust ya la ha cerrado (y en la nube): la pantalla no manda otro `logout`.
+        expect(h.invoke.mock.calls.map(([nombre]) => nombre)).toEqual(["handy_socket_estado"]);
+        socket.detener();
+    });
+    it("SEC-SESION: con el vínculo nuevo, el login ya no dice que había que vincularla", async () => {
+        const socket = iniciarSocketHandy("handy")!; await asentar();
+        h.listeners.get("sesion:caducada")!({payload: {codigo: "enlace_caducado", mensaje: "Este aparato tiene que volver a vincularse en la Main para trabajar."}});
+        expect(useAuth.getState().motivoCierre).toBe("Este aparato tiene que volver a vincularse en la Main para trabajar.");
+        h.listeners.get("handy:estado")!({payload: foto({revision: 1, generacion: 2})});
+        expect(useAuth.getState().motivoCierre).toBeNull();
+        socket.detener();
+    });
+    it("SEC-SESION: un aviso que llega con el puente detenido no toca la pantalla", async () => {
+        const socket = iniciarSocketHandy("handy")!; await asentar();
+        const avisar = h.listeners.get("sesion:caducada")!;
+        socket.detener();
+        useAuth.setState({role: "Camarero", idUsuario: "usuario-a", motivoCierre: null});
+        avisar({payload: {codigo: "sesion_caducada", mensaje: "Tu sesión ha caducado. Vuelve a entrar."}});
+        expect(useAuth.getState().role).toBe("Camarero"); expect(useAuth.getState().motivoCierre).toBeNull();
     });
 });

@@ -40,6 +40,7 @@ import { avisarBasePerdida, esBasePerdida, negocioNacido } from "./lib/basePerdi
 import {
 	json,
 	unauthorized,
+	forbidden,
 	serverError,
 	corsHeaders,
 } from "./server/utils/response";
@@ -155,7 +156,11 @@ app.get("/ws", filtroPorIp("LIMITADOR_SESION", "ws"), async (c) => {
 		// (`domains/ws/canje.ts`). El TenantHub se fía de lo que le pasan estas cabeceras y no vuelve a
 		// ella.
 		const canje = await canjearTicket(dbCentral, ticketQ, Date.now());
-		if (!canje.ok) return unauthorized(request, canje.error);
+		// SEC-SESION: el enlace caducado es un 403, no un 401: el aparato vale, y renovar su token no
+		// arregla nada (la Handy lo traduce en «vuelve a vincularla»).
+		if (!canje.ok) {
+			return canje.error === "enlace_caducado" ? forbidden(request, canje.error) : unauthorized(request, canje.error);
+		}
 
 		const stub = hubDe(env, canje.tenantId);
 
@@ -171,6 +176,8 @@ app.get("/ws", filtroPorIp("LIMITADOR_SESION", "ws"), async (c) => {
 		h.set("x-role", canje.rol);
 		h.set("x-device-pubkey-b64", canje.clave);
 		h.set("x-ws-canje-ms", String(canje.canjeMs));
+		// SEC-SESION: hasta cuándo trabaja la Handy; el TenantHub no le manda nada después.
+		if (canje.enlaceHastaMs !== null) h.set("x-enlace-hasta-ms", String(canje.enlaceHastaMs));
 
 		return await stub.fetch(new Request(doUrl.toString(), new Request(request, { headers: h })));
 	} catch (e: any) {

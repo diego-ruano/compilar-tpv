@@ -691,7 +691,7 @@ mod tests_leer_respuesta {
         async fn tpv_server_post_json(&self, _: &str, _: &str, _: serde_json::Value) -> AppResult<serde_json::Value> {
             Ok(self.0.clone())
         }
-        async fn pair_create(&self) -> AppResult<tpv_contracts::licensing::PairCreateResult> {
+        async fn pair_create(&self, _: i64) -> AppResult<tpv_contracts::licensing::PairCreateResult> {
             unimplemented!()
         }
         async fn upload_image(

@@ -97,6 +97,17 @@ export async function aplicar(ctx: ContextoDeRutas, params: ApplyParams): Promis
 }
 
 /**
+ * SEC-SESION · Hasta cuándo trabaja la Handy que abre el socket, de la cabecera `x-enlace-hasta-ms`
+ * que pone el Worker al canjear el ticket: un número, o `null` si no viene o no lo es (sin enlace).
+ */
+export function enlaceDeLaCabecera(request: Request): number | null {
+	const texto = (request.headers.get("x-enlace-hasta-ms") || "").trim();
+	if (!texto) return null;
+	const n = Number(texto);
+	return Number.isFinite(n) ? n : null;
+}
+
+/**
  * El upgrade: acepta el socket, le adosa su sesión y le manda el reto. Las REGLAS del handshake
  * están en `tenantHub.identidad.ts`; esto es su cableado con el transporte.
  *
@@ -104,7 +115,8 @@ export async function aplicar(ctx: ContextoDeRutas, params: ApplyParams): Promis
  * `x-role`, `x-device-pubkey-b64`), y las pone el Worker (`GET /ws`, `app.ts`) con la fila del
  * dispositivo de la base central, leída al canjear el ticket; las que mandara el cliente las quita
  * antes. Sólo el Worker puede hablar con este objeto, así que aquí se fía de ellas: el saludo
- * verifica la firma con esa clave y ese rol, sin volver a la base central.
+ * verifica la firma con esa clave y ese rol, sin volver a la base central. Con la de una Handy llega
+ * también hasta cuándo trabaja (`x-enlace-hasta-ms`, SEC-SESION), que se guarda en la sesión.
  */
 export function abrirWebSocket(
 	ctx: ContextoDeRutas,
@@ -140,6 +152,8 @@ export function abrirWebSocket(
 		pubkeyB64: pubkeyHint,
 		challenge: ch,
 		recovering: false,
+		// SEC-SESION: con la sesión, no en un campo de la instancia: sobrevive a la hibernación.
+		enlaceHastaMs: enlaceDeLaCabecera(request),
 	});
 
 	// Reconexión con el mismo deviceId: se echa la sesión anterior. Se cierra DESPUÉS de aceptar

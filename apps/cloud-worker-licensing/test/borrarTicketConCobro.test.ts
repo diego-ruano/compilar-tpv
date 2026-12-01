@@ -100,7 +100,7 @@ async function borrar(nombre: string, sembrar: string[], guion: Guion, idComanda
 		hub.isMainConnected = () => true;
 		hub.isMainReady = () => true;
 		hub.maybePurgeSyncLog = async () => {};
-		hub.broadcastAuthed = () => {};
+		hub.broadcastChange = () => {};
 
 		const devuelto: any[] = [];
 		const env = {

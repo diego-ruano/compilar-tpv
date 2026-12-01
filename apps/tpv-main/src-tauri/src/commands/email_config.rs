@@ -72,6 +72,22 @@ pub async fn email_enviar_pedido(
 
     let modo = modo_de_firma(*state.mode.lock().await)?;
 
+    // SEC-SESION: en la Handy sale por el cliente de la nube, con la sesión personal de quien lo
+    // manda: la nube vuelve a pedir `pedidos.gestionar` a esa persona. Por `PairingAdapter`, que es
+    // del aparato, saldría sin ella y la nube lo rechazaría.
+    if modo == "handy" {
+        let cliente = state.cliente_nube().await.ok_or_else(|| {
+            AppErrorDto::new(
+                tpv_contracts::errors::ErrorCode::Conflict,
+                "Esta Handy todavía no está lista para hablar con la nube. Vuelve a intentarlo.",
+            )
+        })?;
+        cliente
+            .post_json::<_, serde_json::Value>("/v1/email/enviar-pedido", &body)
+            .await?;
+        return Ok(());
+    }
+
     // El fallo sale con su código (`From<AppError> for AppErrorDto`). Convertido en texto llegaba
     // a la interfaz como `internal`, y lo que falla aquí casi nunca es el programa: no hay red, el
     // worker rechaza al destinatario, o el objeto del negocio no puede atender (`hub_overloaded`,
@@ -105,6 +121,19 @@ mod tests {
             .expect("el comando llama a tpv_server_post_json");
         assert!(envio.contains(".await?"), "el error del envío se propaga tal cual: {envio}");
         assert!(!envio.contains("map_err") && !envio.contains("format!"), "sin convertirlo en texto: {envio}");
+    }
+
+    /// SEC-SESION: en la Handy el pedido sale por el cliente de la nube, que lleva la sesión
+    /// personal de quien lo manda; por `PairingAdapter` saldría sin ella.
+    #[test]
+    fn en_la_handy_el_pedido_sale_con_la_sesion_personal() {
+        let fuente = include_str!("email_config.rs");
+        let comando = fuente.split("pub async fn email_enviar_pedido(").nth(1).unwrap().split("#[cfg(test)]").next().unwrap();
+        let handy = comando.split(r#"if modo == "handy""#).nth(1).expect("la rama de la Handy");
+        let handy = handy.split("return Ok(());").next().unwrap();
+        assert!(handy.contains("state.cliente_nube()"), "la Handy usa el cliente de la nube: {handy}");
+        assert!(handy.contains(r#".post_json::<_, serde_json::Value>("/v1/email/enviar-pedido", &body)"#), "{handy}");
+        assert!(!handy.contains("tpv_server_post_json"), "{handy}");
     }
 
     /// PED-HANDY: una Handy manda el pedido con su identidad, no con la de la Main.

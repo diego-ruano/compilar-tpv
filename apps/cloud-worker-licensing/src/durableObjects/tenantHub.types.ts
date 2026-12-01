@@ -44,6 +44,13 @@ export type WsAttachment = {
 	 * (`tenantHub.main.ts`), que es uno para todas las sesiones.
 	 */
 	fuera?: boolean;
+	/**
+	 * SEC-SESION · Hasta cuándo trabaja la Handy de este socket: el `devices.enlace_hasta_ms` que leyó
+	 * el Worker al canjear el ticket (cabecera `x-enlace-hasta-ms`). Pasado, no se le manda nada y se
+	 * cierra (`MotorTenantHub.cortarSiElEnlaceHaVencido`); al reconectar, el ticket se le niega. Ausente
+	 * o `null` en una Handy es «sin enlace» (falla cerrado). En la Main no se mira.
+	 */
+	enlaceHastaMs?: number | null;
 };
 
 /* =========================================================

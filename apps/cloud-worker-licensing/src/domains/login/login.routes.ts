@@ -7,11 +7,14 @@ import type { Env } from "../../env";
 import { enSegundoPlano } from "../../lib/enSegundoPlano";
 import { diaDeInstante } from "../../lib/fechas";
 import { HubError } from "../../lib/hub";
-import { tenantQuery } from "../../lib/tenantClient";
+import { conLaHoraDeQuienPregunta, tenantQuery } from "../../lib/tenantClient";
 import { soloLaMain, tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { abrirSesionPersonal, cerrarSesionPersonal, releerElEnlace, sinSesion } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 import { getDb } from "../../server/db";
+import { horaDelNegocio } from "../reservas_web/horaDelNegocio";
 
+import { estadoDelFichaje, validarAccesoPorFichaje } from "./accesoPorFichaje";
 import * as cmd from "./login.commands";
 import { verifyPin } from "./login.crypto";
 import * as q from "./login.queries";
@@ -25,7 +28,7 @@ import {
 } from "./correoRecuperacion";
 import { badRequest } from "../../server/utils/response";
 import { cuerpo } from "../../lib/validacion";
-import { apply, decidirPorEstado, parseId } from "../../lib/rutas";
+import { apply, parseId } from "../../lib/rutas";
 
 type Ctx = { Bindings: Env; Variables: TenantVars };
 
@@ -48,7 +51,10 @@ async function ensurePin(
 	}
 }
 
-loginRoutes.get("/users", async (c) =>
+// SEC-SESION: lo que la Handy pide antes de entrar no pide persona (`sinSesion`), pero sí el enlace
+// del aparato (seguridad-4): con él caducado, desde casa no se ve la plantilla ni quién ha fichado.
+
+loginRoutes.get("/users", sinSesion("la pantalla de entrar elige quién entra antes del login"), async (c) =>
 	c.json(await tenantQuery(c, (db) => q.listLoginUsers(db))),
 );
 
@@ -73,7 +79,25 @@ function setupPendiente(c: any, record: any): Response | null {
 	return c.json({ error: "setup_inicial_pendiente" }, 409);
 }
 
-loginRoutes.post("/login", cuerpo(S.loginUserSchema), async (c) => {
+/**
+ * RI-83 en la nube (SEC-SESION): ¿puede entrar con lo que ha fichado hoy? `null` si sí; si no, la frase
+ * de la Main (`accesoPorFichaje.ts`).
+ *
+ * «Hoy» es el del negocio con el reloj del worker (seguridad-3), no el de `X-Client-Now`: con ésa, una
+ * Handy que dijera que aún es ayer entraría con el fichaje de ayer. Se lee como el estado que enseña la
+ * pantalla de entrar (`punchStatus`: la jornada en curso, o la de hoy), y la hora fijada a mano va por
+ * encima de la de quien pregunta (`conLaHoraDeQuienPregunta`, la de la agenda de reservas web).
+ */
+async function accesoPorFichaje(c: any, idUsuario: string): Promise<string | null> {
+	const estado = await tenantQuery(c, async (db) =>
+		q.punchStatus(conLaHoraDeQuienPregunta(db, await horaDelNegocio(db, Date.now())), idUsuario),
+	);
+	return validarAccesoPorFichaje(estadoDelFichaje(estado));
+}
+
+// SEC-SESION: el enlace del aparato se mira en la marca, antes de buscar al usuario y de gastar un
+// intento del freno: con él caducado no hay nada que probar.
+loginRoutes.post("/login", sinSesion("el login es lo que abre la sesión personal"), cuerpo(S.loginUserSchema), async (c) => {
 	const datos = c.req.valid("json");
 	const record = await tenantQuery(c, (db) =>
 		q.getLoginRecord(db, datos.id_usuario),
@@ -95,13 +119,47 @@ loginRoutes.post("/login", cuerpo(S.loginUserSchema), async (c) => {
 		if (badPin) return badPin;
 		await tenantQuery(c, (db) => q.throttleReset(db, datos.id_usuario, reserva.bloqueadoHastaMs));
 	}
+	// RI-83, después del PIN como en la Main: sin haber fichado hoy no se entra, y la Handy no lo puede
+	// saltar mintiendo con la hora. El mismo código y la misma frase que la Main.
+	const sinFichar = await accesoPorFichaje(c, datos.id_usuario);
+	if (sinFichar) return c.json({ ok: false, code: "validation", error: sinFichar, message: sinFichar }, 400);
 	const ok = await tenantQuery(c, (db) =>
 		q.loginOk(db, datos.id_usuario),
 	);
-	return c.json(ok);
+	if (!ok) return c.json(null);
+	// SEC-SESION: hasta cuándo trabaja esta Handy, de su fila de la central SIN la caché de un minuto
+	// (`releerElEnlace`): recién vuelta a vincular, la caché todavía diría el plazo de antes.
+	const enlace = await releerElEnlace(c);
+	if (enlace) return enlace;
+	// SEC-SESION: la sesión personal de la Handy, con la huella del registro que se acaba de verificar
+	// (no se relee). La Main no tiene: su login es local.
+	const sesion = c.get("rol") === "handy"
+		? {
+			token: await abrirSesionPersonal(c, {
+				idUsuario: ok.id_usuario,
+				sinPin: record.sin_pin,
+				passwordHash: record.password_hash,
+			}),
+		}
+		: null;
+	// Y hasta cuándo trabaja, la hora recién leída, para que avise antes de que venza. La Main no tiene
+	// enlace.
+	return c.json({
+		...ok,
+		enlace_hasta_ms: c.get("rol") === "tpv" ? null : (c.get("enlaceHastaMs") ?? null),
+		...(sesion ? { sesion_personal: sesion } : {}),
+	});
 });
 
-loginRoutes.get("/:id/punch-status", async (c) => {
+// SEC-SESION (seguridad-5): cierra la sesión personal del aparato si es la de la cabecera; la de quien
+// haya entrado después no se toca. Contesta 200 aunque no hubiera ninguna. No pide el enlace: cerrar
+// la sesión tiene que poder hacerse siempre.
+loginRoutes.post("/logout", sinSesion("cerrar la sesión personal", { sinEnlace: true }), async (c) => {
+	await cerrarSesionPersonal(c);
+	return c.json({ ok: true });
+});
+
+loginRoutes.get("/:id/punch-status", sinSesion("la pantalla de entrar enseña el fichaje antes del login"), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_usuario_invalido");
 	return c.json(await tenantQuery(c, (db) => q.punchStatus(db, id)));
@@ -115,32 +173,18 @@ function diaDeQuienPide(c: any): string {
 	return dia;
 }
 
-loginRoutes.post("/turno-partido", cuerpo(S.setTurnoPartidoSchema), async (c) => {
-	const datos = c.req.valid("json");
-	// El día se resuelve aquí y viaja en el comando, que lo devuelve. Sin fecha, es el de la hora de
-	// quien pide (`X-Client-Now`, validada como en `tenantQuery`). Sin esa hora no se cae al reloj de
-	// la base, que es UTC (cerca de la medianoche, el día anterior): el mismo rechazo que da el DO a una
-	// escritura que pide «ahora» sin hora de quien escribe (SYNC-04), el de cuando el día salía del SQL.
-	//
-	// Sin fecha, antes que «hoy» va la de la jornada en curso (un turno de noche que empezó ayer),
-	// como en la Main: la pantalla ya no manda la de lo que tenía a la vista, que podía ser una
-	// jornada caducada.
-	const fecha = datos.fecha
-		?? (await tenantQuery(c, (db) => q.getOpenPunch(db, datos.id_usuario)))?.fecha
-		?? diaDeQuienPide(c);
-	const r = await apply(c, cmd.setTurnoPartido(datos, fecha));
-	// Sin recuento (`null`: un reintento cuyo recuento no se guardó, AUD-26), se mira si quedó como se pidió el
-	// día que se escribió: el del primer intento, que el DO guardó con el resultado, y no el de hoy si
-	// el reintento llega pasada la medianoche.
-	const dia = typeof r?.fecha === "string" ? r.fecha : fecha;
-	const hecho = await decidirPorEstado(r?.cambiados, async () =>
-		(await tenantQuery(c, (db) => q.turnoPartidoDe(db, datos.id_usuario, dia))) === datos.turno_partido,
-	);
-    if (!hecho) {
-        return c.json({ ok: false, code: "conflict", error: "No puedes quitar el turno partido: ya hay un segundo tramo registrado" }, 409);
-    }
-	return c.json({ ok: true });
-});
+// SEC-SESION (9.8): aquí estaba `POST /turno-partido`, que cambiaba la casilla del turno partido sin
+// PIN, con el usuario del cuerpo: cualquier aparato se la marcaba a cualquiera. Va en `/punch`, con el
+// PIN, su freno y el enlace, y sola (sin `tipo`) cuando ya no queda fichaje que la lleve.
+
+/**
+ * La casilla de un fichaje que no trae `tipo`. El schema no deja pasar uno sin fichaje ni casilla; si
+ * llegara, se rechaza en vez de escribir una casilla que nadie ha pedido.
+ */
+function casillaPedida(partido: boolean | null): boolean {
+	if (partido === null) throw new HubError("validation_error", 400);
+	return partido;
+}
 
 // REV-06: aquí vivía `POST /complete-initial-setup`, que elegía el PIN inicial DESDE la nube
 // verificando el PIN anterior. Se ha retirado, y su ausencia es la corrección:
@@ -291,7 +335,8 @@ loginRoutes.post("/correo-recuperacion/usar-el-de-la-compra", soloLaMainRecupera
 	return c.json(r.body, r.status);
 });
 
-loginRoutes.post("/punch", cuerpo(S.punchSchema), async (c) => {
+// SEC-SESION: fichar es antes de entrar y no pide persona, pero sí el enlace: no se ficha desde casa.
+loginRoutes.post("/punch", sinSesion("fichar es antes de entrar; lo protege el PIN con su freno"), cuerpo(S.punchSchema), async (c) => {
 	const datos = c.req.valid("json");
 	const record = await tenantQuery(c, (db) =>
 		q.getLoginRecord(db, datos.id_usuario),
@@ -331,6 +376,15 @@ loginRoutes.post("/punch", cuerpo(S.punchSchema), async (c) => {
 	// TRA-INC-04: lo que se lee aquí sólo construye el comando (qué parte, qué fichaje). Si el
 	// fichaje toca lo deciden sus guardas dentro del lote (SYNC-30), con la frase de la Main; y el
 	// reintento de uno que ya entró contesta lo guardado, con el día que se guardó.
+	//
+	// SEC-SESION (9.8): la casilla del turno partido (`turno_partido`) va en el mismo lote, delante de
+	// esas guardas y en el día del fichaje: hoy en una entrada; en una salida, el de la jornada en curso.
+	// Sin `tipo` es sólo la casilla, en el día de la jornada en curso o, sin ella, el de hoy de quien
+	// ficha (`X-Client-Now`): sin esa hora no se cae al reloj de la base, que es UTC (cerca de la
+	// medianoche, el día anterior), y se rechaza como el DO rechaza una escritura que pide «ahora» sin
+	// ella (SYNC-04). Que no se pueda quitar con una segunda parte lo dice la guarda del lote, con la
+	// frase de la Main; el reintento de una que ya entró contesta lo guardado, sin mirarla.
+	const partido = datos.turno_partido;
 	const leida = datos.tipo === "entrada"
 		? await tenantQuery(c, async (db) => {
 			const dia = await q.hoy(db);
@@ -338,17 +392,30 @@ loginRoutes.post("/punch", cuerpo(S.punchSchema), async (c) => {
 		})
 		: await tenantQuery(c, async (db) => {
 			const abierto = await q.getOpenPunch(db, datos.id_usuario);
-			return { fecha: abierto?.fecha ?? (await q.hoy(db)), parte: 0, abierto };
+			const dia = abierto?.fecha ?? (datos.tipo === null ? diaDeQuienPide(c) : await q.hoy(db));
+			return { fecha: dia, parte: 0, abierto };
 		});
 	const r = await apply(
 		c,
 		datos.tipo === "entrada"
-			? cmd.punchEntrada({ id_usuario: datos.id_usuario, fecha: leida.fecha, parte: leida.parte })
-			: cmd.punchSalida({
+			? cmd.punchEntrada({
 				id_usuario: datos.id_usuario,
-				id_fichaje: leida.abierto?.id_fichaje ?? null,
 				fecha: leida.fecha,
-			}),
+				parte: leida.parte,
+				turno_partido: partido,
+			})
+			: datos.tipo === "salida"
+				? cmd.punchSalida({
+					id_usuario: datos.id_usuario,
+					id_fichaje: leida.abierto?.id_fichaje ?? null,
+					fecha: leida.fecha,
+					turno_partido: partido,
+				})
+				: cmd.punchTurnoPartido({
+					id_usuario: datos.id_usuario,
+					turno_partido: casillaPedida(partido),
+					fecha: leida.fecha,
+				}),
 	);
 	const fecha = typeof r?.fecha === "string" ? r.fecha : leida.fecha;
 

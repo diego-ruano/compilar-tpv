@@ -4,12 +4,14 @@
 // - AUT-INC-01: «Mostrar PIN» es de quien lo pulsó; el siguiente trabajador teclea oculto.
 // - TRA-INC-04: lo que hacen otros equipos (la réplica) se ve sin volver a tocar nada.
 // - AUT-INC-02: si la jornada es de ayer lo dice el backend.
-// - «Partido» no manda la fecha de lo que hay en pantalla: el día lo pone el backend.
+// - SEC-SESION (9.8): «Partido» es de la pantalla hasta que lo guarda un fichaje, con su PIN; sin
+//   fichaje que lo lleve, «Guardar turno», y al entrar se guarda antes. Nunca manda la fecha.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import Login from "../../src/app/pages/Login";
+import { olvidarUsuariosDelLogin } from "../../src/features/login/usuariosDelLogin";
 import { useSyncSignal } from "../../src/shared/stores/useSyncSignal";
 import { ToastProvider } from "../../src/shared/toast";
 
@@ -21,7 +23,7 @@ const { invoke, backend } = vi.hoisted(() => {
         usuarios: [] as { id_usuario: string; nombre: string; apellido: null; nombre_rol: string; sin_pin: boolean }[],
         estados: new Map<string, Estado>(),
         /** Lo que contesta `punch`: el estado nuevo o un error. */
-        punch: null as null | ((args: { id_usuario: string; tipo: string }) => Estado),
+        punch: null as null | ((args: { id_usuario: string; tipo?: string | null; turno_partido?: boolean | null }) => Estado),
         llamadas: [] as { comando: string; args: any }[],
     };
     const invoke = async (comando: string, args?: any): Promise<unknown> => {
@@ -37,6 +39,17 @@ const { invoke, backend } = vi.hoisted(() => {
                 backend.estados.set(args.args.id_usuario, st);
                 return st;
             }
+            case "login_user":
+                return {
+                    id_usuario: args.args.id_usuario,
+                    id_trabajador: null,
+                    nombre: "Ana",
+                    apellido: null,
+                    rol: "Camarero",
+                    email: "",
+                    requiere_setup: 0,
+                    enlace_hasta_ms: null,
+                };
             default:
                 return null;
         }
@@ -69,6 +82,8 @@ beforeEach(() => {
     ]);
     backend.punch = null;
     backend.llamadas = [];
+    // Cada caso pinta el login desde cero: sin la lista que dejó el anterior (SEC-SESION).
+    olvidarUsuariosDelLogin();
 });
 afterEach(cleanup);
 
@@ -223,20 +238,135 @@ it("«Jornada de ayer» lo dice el backend, no el reloj del dispositivo (AUT-INC
     await screen.findByText("Jornada de ayer");
 });
 
-it("marcar «Partido» con una jornada caducada a la vista no manda su fecha", async () => {
+/** La casilla «Partido» (la primera: la de la vista estrecha; las dos cambian lo mismo). */
+async function casilla() {
+    return waitFor(() => {
+        const c = screen.getAllByRole("checkbox")[0] as HTMLInputElement;
+        expect(c).toBeEnabled();
+        return c;
+    });
+}
+
+const fichajes = () => backend.llamadas.filter((l) => l.comando === "punch").map((l) => l.args);
+
+const primeraParteCerrada = (turno_partido: number): Estado => ({
+    fecha: "2026-11-18",
+    turno_partido,
+    partes: [{ parte: 1, entrada: "09:00", salida: "13:00", estado: "CERRADO" }],
+});
+
+it("marcar «Partido» no guarda nada: lo lleva el fichaje, sin la fecha de lo que hay a la vista", async () => {
     // Lo que había en pantalla era de ayer; pasada la medianoche se marca antes de fichar.
     backend.estados.set("u-ana", sinFichar("1999-01-01"));
+    backend.punch = () => ({ ...conEntrada(), turno_partido: 1 });
     pintarLogin();
     await elegir("Ana");
     await screen.findAllByRole("button", { name: "Fichar entrada" });
 
-    const casilla = await waitFor(() => {
-        const c = screen.getAllByRole("checkbox")[0];
-        expect(c).toBeEnabled();
-        return c;
+    fireEvent.click(await casilla());
+    expect((await casilla()).checked).toBe(true);
+    expect(fichajes()).toEqual([]);
+    expect(screen.getByText("Sin guardar: se guarda al fichar o al entrar.")).toBeInTheDocument();
+
+    await teclear("1234");
+    await pulsar("Fichar entrada");
+    await screen.findAllByRole("button", { name: "Fichar salida" });
+    expect(fichajes()).toEqual([{ id_usuario: "u-ana", pin: "1234", tipo: "entrada", turno_partido: true }]);
+    expect(screen.queryByText(/Sin guardar/)).toBeNull();
+});
+
+it("tras la primera salida, marcar «Partido» ofrece la segunda entrada, que lo lleva (replica-y-do-1)", async () => {
+    backend.estados.set("u-ana", primeraParteCerrada(0));
+    backend.punch = () => ({
+        ...primeraParteCerrada(1),
+        partes: [...primeraParteCerrada(1).partes, { parte: 2, entrada: "17:00", salida: null, estado: "ABIERTO" }],
     });
-    fireEvent.click(casilla);
-    await waitFor(() => expect(lecturas("set_turno_partido_hoy")).toBe(1));
-    const args = backend.llamadas.find((l) => l.comando === "set_turno_partido_hoy")!.args;
-    expect(args).toEqual({ id_usuario: "u-ana", turno_partido: true });
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichaje completado" });
+
+    fireEvent.click(await casilla());
+    await teclear("1234");
+    await pulsar("Fichar entrada (2ª)");
+    await screen.findAllByRole("button", { name: "Fichar salida (2ª)" });
+    expect(fichajes()).toEqual([{ id_usuario: "u-ana", pin: "1234", tipo: "entrada", turno_partido: true }]);
+});
+
+it("desmarcarlo tras la primera salida: «Guardar turno» lo manda solo, sin fichaje (replica-y-do-1)", async () => {
+    backend.estados.set("u-ana", primeraParteCerrada(1));
+    backend.punch = () => primeraParteCerrada(0);
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar entrada (2ª)" });
+
+    fireEvent.click(await casilla());
+    // Sin fichaje pendiente, el botón guarda la casilla.
+    await screen.findAllByRole("button", { name: "Guardar turno" });
+    expect(screen.getByText("Pendiente: guardar turno")).toBeInTheDocument();
+    await teclear("1234");
+    await pulsar("Guardar turno");
+    await screen.findAllByRole("button", { name: "Fichaje completado" });
+    expect(fichajes()).toEqual([{ id_usuario: "u-ana", pin: "1234", tipo: null, turno_partido: false }]);
+    expect((await casilla()).checked).toBe(false);
+});
+
+it("volver a dejarla como estaba no guarda nada", async () => {
+    backend.estados.set("u-ana", primeraParteCerrada(1));
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar entrada (2ª)" });
+
+    fireEvent.click(await casilla());
+    await screen.findAllByRole("button", { name: "Guardar turno" });
+    fireEvent.click(await casilla());
+    await screen.findAllByRole("button", { name: "Fichar entrada (2ª)" });
+    expect(screen.queryByText(/Sin guardar/)).toBeNull();
+});
+
+it("la casilla tocada se olvida al cambiar de usuario", async () => {
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar entrada" });
+    fireEvent.click(await casilla());
+    expect((await casilla()).checked).toBe(true);
+
+    await elegir("Luis");
+    await screen.findAllByRole("button", { name: "Fichar entrada" });
+    expect((await casilla()).checked).toBe(false);
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar entrada" });
+    expect((await casilla()).checked).toBe(false);
+    expect(fichajes()).toEqual([]);
+});
+
+it("«Entrar» guarda antes la casilla que no ha llevado ningún fichaje, con el mismo PIN", async () => {
+    backend.estados.set("u-ana", conEntrada());
+    backend.punch = () => ({ ...conEntrada(), turno_partido: 1 });
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar salida" });
+
+    fireEvent.click(await casilla());
+    await teclear("1234");
+    await pulsar(/Entrar/);
+    await waitFor(() => expect(lecturas("login_user")).toBe(1));
+    const orden = backend.llamadas.map((l) => l.comando).filter((c) => c === "punch" || c === "login_user");
+    expect(orden).toEqual(["punch", "login_user"]);
+    expect(fichajes()).toEqual([{ id_usuario: "u-ana", pin: "1234", tipo: null, turno_partido: true }]);
+});
+
+it("si no se puede guardar la casilla, no entra", async () => {
+    backend.estados.set("u-ana", conEntrada());
+    backend.punch = () => {
+        throw { code: "validation", message: "PIN incorrecto" };
+    };
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findAllByRole("button", { name: "Fichar salida" });
+
+    fireEvent.click(await casilla());
+    await teclear("9999");
+    await pulsar(/Entrar/);
+    await screen.findByText("No se pudo guardar el turno partido");
+    expect(lecturas("login_user")).toBe(0);
 });

@@ -109,6 +109,30 @@ type EntradaJson<T extends z.ZodType> = {
 };
 
 /**
+ * SEC-SESION · `cuerpo` para una ruta cuyo cuerpo entero es opcional: sin cuerpo (cero bytes, venga o
+ * no su `Content-Type`) o con el JSON `null`, se valida `{}`, y el schema pone lo que falte por defecto.
+ * Lo que sí venga se valida igual que en `cuerpo`, con su frase, y un JSON mal formado o un cuerpo que no
+ * es JSON se rechazan como siempre. Lo usa `/v1/pair/create`: sin las horas del enlace, las 8 de siempre.
+ *
+ * Detrás de `tenantAuth`, que ya ha leído los bytes para la firma: leerlos aquí no vuelve a la red.
+ */
+export function cuerpoOpcional<T extends z.ZodType>(schema: T): MiddlewareHandler<any, string, EntradaJson<T>> {
+	const conCuerpo = cuerpo(z.preprocess((v) => v ?? {}, schema)) as unknown as MiddlewareHandler<
+		any,
+		string,
+		EntradaJson<T>
+	>;
+	return async (c, next) => {
+		if ((await c.req.arrayBuffer()).byteLength > 0) return conCuerpo(c, next);
+		const resultado = (await validarConMensaje(schema, {})) as Resultado;
+		if (!resultado.success) return badRequest(c, "validation_error", resultado.error, resultado.mensaje);
+		c.req.addValidatedData("json", resultado.data as Record<string, unknown>);
+		registrarCuerpoValidado(c, resultado.data);
+		await next();
+	};
+}
+
+/**
  * Variante fail-open para los informes y rutas de recuperación de `sync` (ARQ-06).
  *
  * `zValidator` rechaza el JSON roto antes de ejecutar el schema y no lee un cuerpo sin cabecera

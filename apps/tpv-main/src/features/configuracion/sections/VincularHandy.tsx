@@ -17,6 +17,7 @@ import {
 } from "../pairingQueries";
 import { conAviso } from "../../../shared/lib/conAviso";
 import { contenidoDelQr } from "../../../app/arranque/emparejamiento";
+import { HorasEnlace } from "./HorasEnlace";
 
 export function VincularHandy({ darkMode }: { darkMode: boolean }) {
 	// SYNC-17: vincular es una petición REST al worker: lo que hace falta es que HAYA conexión ahora
@@ -283,7 +284,7 @@ export function VincularHandy({ darkMode }: { darkMode: boolean }) {
 										darkMode ? "text-fg-muted" : "text-fg-muted",
 									)}
 								>
-									<li>1) Abre la app en el Handy y elige «Handy». Si ya estaba vinculado, en su Configuración, «Dispositivo», pulsa antes «Desvincular este dispositivo».</li>
+									<li>1) Abre la app en el Handy y elige «Handy». Si ya estaba vinculado, en su Configuración, «Dispositivo», pulsa antes «Desvincular este dispositivo». Si se le ha acabado la vinculación, pulsa «Vincular de nuevo».</li>
 									<li>2) En «Conecta este Handy», pulsa «Escanear el QR» y apunta a este código. Sin cámara, escribe el código de 6 cifras (o pega el contenido del QR) y pulsa «Vincular dispositivo».</li>
 									<li>3) Acepta aquí la solicitud, después de comprobar que la huella es la que enseña el Handy.</li>
 								</ol>
@@ -470,6 +471,9 @@ export function VincularHandy({ darkMode }: { darkMode: boolean }) {
 					</div>
 				</div>
 			</Panel>
+
+			{/* SEC-SESION: cuántas horas trabaja una Handy desde que se vincula con un código de aquí. */}
+			<HorasEnlace />
 
 			<Panel
 				title="Dispositivos vinculados"

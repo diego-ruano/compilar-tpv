@@ -15,6 +15,7 @@ import type { LicenseGateResult, LicenseLocalState } from "@tpv/contracts";
 
 import { activacionCompleta, estadoDelFormulario, FORMULARIO_VACIO } from "../src/app/arranque/activacion";
 import { codigoParaVincular, leerCodigoDeVinculacion } from "../src/app/arranque/emparejamiento";
+import { horaLocal, PREAVISO_ENLACE_MS, textoAvisoEnlace } from "../src/app/arranque/enlaceHandy";
 import { decidirArranque, type EntradaArranque } from "../src/app/arranque/pantallaDeArranque";
 import { textoAvisoCaducidad, textoBloqueo, textoRechazoPrevio } from "../src/app/arranque/textosLicencia";
 import { correoValido } from "../src/shared/lib/correo";
@@ -93,6 +94,29 @@ describe("qué pantalla enseña el arranque", () => {
 			{ tipo: "handy_app", espera: { conectando: false, volcando: false, rechazo: "dispositivo" } },
 		],
 		[
+			// SEC-SESION: el enlace caduca con la aplicación abierta; la espera encima pide vincular.
+			"y si le caduca el enlace trabajando, la espera encima lo dice",
+			{ modo: "handy", handyEmparejado: true, mainOnline: null, rechazoHandy: "enlace" as const, handyYaTrabajo: true },
+			{ tipo: "handy_app", espera: { conectando: false, volcando: false, rechazo: "enlace" } },
+		],
+		[
+			"y sin haber trabajado, la pantalla entera",
+			{ modo: "handy", handyEmparejado: true, mainOnline: null, rechazoHandy: "enlace" as const },
+			{ tipo: "handy_esperando_main", conectando: false, volcando: false, rechazo: "enlace" },
+		],
+		[
+			// SEC-SESION: un rechazo manda aunque la presencia diga que hay Main (Rust no publica las
+			// dos cosas juntas; si llegaran, la Handy no trabaja).
+			"un rechazo por el enlace manda aunque la presencia diga que hay Main",
+			{ modo: "handy", handyEmparejado: true, mainOnline: true, rechazoHandy: "enlace" as const },
+			{ tipo: "handy_esperando_main", conectando: false, volcando: false, rechazo: "enlace" },
+		],
+		[
+			"y trabajando, encima de la aplicación",
+			{ modo: "handy", handyEmparejado: true, mainOnline: true, rechazoHandy: "enlace" as const, handyYaTrabajo: true },
+			{ tipo: "handy_app", espera: { conectando: false, volcando: false, rechazo: "enlace" } },
+		],
+		[
 			"sin emparejar no hay aplicación que conservar",
 			{ modo: "handy", handyEmparejado: false, mainOnline: false, handyYaTrabajo: true },
 			{ tipo: "handy_vincular" },
@@ -129,6 +153,8 @@ describe("qué pantalla enseña el arranque", () => {
 		expect(decidirArranque(entrada({ ...handy, mainOnline: true, mainVolcando: true })).conBarraDeArranque).toBe(true);
 		// Con la espera encima de la aplicación también: tapa la barra propia, que mueve y cierra la ventana.
 		expect(decidirArranque(entrada({ ...handy, mainOnline: false, handyYaTrabajo: true })).conBarraDeArranque).toBe(true);
+		// Y con el enlace rechazado, aunque haya Main.
+		expect(decidirArranque(entrada({ ...handy, mainOnline: true, rechazoHandy: "enlace", handyYaTrabajo: true })).conBarraDeArranque).toBe(true);
 	});
 
 	it("el aviso de caducidad sólo acompaña a una Main que trabaja", () => {
@@ -235,6 +261,36 @@ describe("el aviso de caducidad", () => {
 		const texto = textoAvisoCaducidad({ motivo: "expiry_grace", expiresAtMs: hora(14, 12) }, hora(15, 8));
 		expect(texto).not.toMatch(/\d/);
 		expect(texto).not.toContain("día");
+	});
+});
+
+describe("SEC-SESION · la banda que avisa de que se acaba el enlace de la Handy", () => {
+	// 21:00 en Madrid (`process.env.TZ`, arriba): la hora es la del aparato.
+	const hasta = Date.UTC(2026, 11, 1, 20, 0);
+	const min = 60_000;
+	const texto = "Esta Handy deja de trabajar a las 21:00. Pide en la Main que la vuelvan a vincular.";
+
+	it("sin saber hasta cuándo trabaja, no dice nada", () => {
+		expect(textoAvisoEnlace(null, hasta - 5 * min)).toBeNull();
+	});
+
+	it("con más de media hora por delante, todavía no", () => {
+		expect(textoAvisoEnlace(hasta, hasta - 31 * min)).toBeNull();
+		expect(textoAvisoEnlace(hasta, hasta - 8 * 60 * min)).toBeNull();
+	});
+
+	it("desde media hora antes avisa, con la hora a la que deja de trabajar", () => {
+		expect(PREAVISO_ENLACE_MS).toBe(30 * min);
+		expect(textoAvisoEnlace(hasta, hasta - 30 * min)).toBe(texto);
+		expect(textoAvisoEnlace(hasta, hasta - 5 * min)).toBe(texto);
+		// Pasada la hora, lo mismo, hasta que la nube la rechace y salga la espera.
+		expect(textoAvisoEnlace(hasta, hasta + min)).toBe(texto);
+	});
+
+	it("la hora es la local del aparato, con dos cifras", () => {
+		expect(horaLocal(Date.UTC(2026, 11, 1, 20, 5))).toBe("21:05");
+		expect(horaLocal(Date.UTC(2026, 6, 1, 7, 3))).toBe("09:03"); // verano: UTC+2
+		expect(horaLocal(Date.UTC(2026, 11, 1, 23, 30))).toBe("00:30");
 	});
 });
 

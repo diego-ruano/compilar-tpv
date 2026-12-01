@@ -282,24 +282,27 @@ const CASOS = [
 		},
 	}),
 	caso({
-		// EMPAREJAR-TOKEN: el reto, el código y el alta, juntos o nada.
+		// EMPAREJAR-TOKEN: el reto, el código y el alta, juntos o nada. SEC-SESION: el alta, con el
+		// enlace de las horas del código (renovado: la Handy ya estaba).
 		que: "la recogida del token de una Handy que se vuelve a vincular",
-		nombre: "recogerTokenDeLaHandy",
+		nombre: "recogerTokenDeLaHandyConEnlace",
 		sentencias: 5,
 		async preparar(central) {
 			const ahoraMs = Date.now();
 			await filasDe(central, `INSERT INTO tenants (tenant_id) VALUES ('t-1');`);
 			await filasDe(
 				central,
-				`INSERT INTO devices (device_id, tenant_id, role, revoked_at_ms, device_pubkey_b64, pubkey_alg)
-				 VALUES ('handy-1', 't-1', 'handy', ?, 'clave-vieja', 'ed25519');`,
+				`INSERT INTO devices (device_id, tenant_id, role, revoked_at_ms, device_pubkey_b64, pubkey_alg, enlace_hasta_ms)
+				 VALUES ('handy-1', 't-1', 'handy', ?, 'clave-vieja', 'ed25519', ?);`,
+				ahoraMs - 60_000,
 				ahoraMs - 60_000,
 			);
 			await filasDe(
 				central,
 				`INSERT INTO pair_requests (pair_code, secret_hash, tenant_id, created_by_device_id, status, created_at_ms,
-				                            expires_at_ms, claimed_at_ms, claimed_by_device_id, claimed_device_pubkey_b64, approved_at_ms)
-				 VALUES ('482913', 'sin-secreto', 't-1', 'main-1', 'approved', ?, ?, ?, 'handy-1', 'clave-nueva', ?);`,
+				                            expires_at_ms, claimed_at_ms, claimed_by_device_id, claimed_device_pubkey_b64, approved_at_ms,
+				                            horas_enlace)
+				 VALUES ('482913', 'sin-secreto', 't-1', 'main-1', 'approved', ?, ?, ?, 'handy-1', 'clave-nueva', ?, 12);`,
 				ahoraMs,
 				ahoraMs + 600_000,
 				ahoraMs,

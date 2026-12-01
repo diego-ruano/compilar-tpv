@@ -49,8 +49,9 @@ const REPOSITORIOS: &[(&str, &str)] = &[
     ("venta_rapida", include_str!("venta_rapida.rs")),
 ];
 
-/// Los módulos que no son repositorios: el transporte y el WebSocket (su ticket de un solo uso).
-const NO_SON_REPOSITORIOS: &[&str] = &["client", "websocket"];
+/// Los módulos que no son repositorios: el transporte, el WebSocket (su ticket de un solo uso) y la
+/// credencial de la sesión personal (SEC-SESION), que no pide nada a la nube.
+const NO_SON_REPOSITORIOS: &[&str] = &["client", "websocket", "sesion_personal"];
 
 /// Lo único que puede ir en la query: identificadores, fechas, filtros cerrados y paginación.
 ///

@@ -95,6 +95,8 @@ async function saludaUnaHandy(nombre: string, tenant: string) {
 				"x-device-id": "handy-1",
 				"x-role": "handy",
 				"x-device-pubkey-b64": clave,
+				// SEC-SESION: la Handy entra con su enlace vigente.
+				"x-enlace-hasta-ms": String(Date.now() + 8 * 60 * 60 * 1000),
 			},
 		}),
 	);

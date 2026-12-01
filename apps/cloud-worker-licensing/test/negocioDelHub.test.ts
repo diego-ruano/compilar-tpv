@@ -66,11 +66,15 @@ const identidad = (tenantId: string): IdentidadDelWorker => ({
 	token: "t",
 	licHash: "h",
 	rol: "handy",
+	// SEC-SESION: una Handy con su enlace vigente, para que la ruta llegue a leer la base.
+	enlaceHastaMs: Date.now() + 8 * 60 * 60 * 1000,
 });
 
-/** Una ruta de lectura cualquiera, que dentro del DO lee la base del negocio. */
-const peticionDeLectura = () =>
-	new Request("https://tpv-api.test/v1/trabajadores/permisos/00000000-0000-7000-8000-000000000001");
+/**
+ * Una ruta de lectura cualquiera, que dentro del DO lee la base del negocio. SEC-SESION: una que no pide
+ * sesión personal (la lista de quién puede entrar).
+ */
+const peticionDeLectura = () => new Request("https://tpv-api.test/v1/login/users");
 
 const escritura = (tenantId: string): ApplyParams => ({
 	tenantId,
@@ -149,10 +153,10 @@ describe("una llamada con el negocio de otro no llega a la base", () => {
 		expect(ajena.status).toBe(500);
 		expect(await ajena.json()).toEqual({ ok: false, code: "internal", error: "negocio_ajeno" });
 
-		// La misma ruta con la identidad del negocio se ejecuta (el usuario no existe: `null`).
+		// La misma ruta con la identidad del negocio se ejecuta (el administrador del alta).
 		const propia: Response = await stub(negocio).ejecutarRuta(peticionDeLectura(), identidad(negocio));
 		expect(propia.status).toBe(200);
-		expect(await propia.json()).toBeNull();
+		expect(await propia.json()).toMatchObject([{ nombre_rol: "Administrador" }]);
 	});
 
 	it("el WebSocket de otro negocio no se acepta", async () => {
@@ -162,7 +166,14 @@ describe("una llamada con el negocio de otro no llega a la base", () => {
 			const abrir = (tenantId: string): Promise<Response> =>
 				hub.fetch(
 					new Request("https://hub/ws", {
-						headers: { Upgrade: "websocket", "x-tenant-id": tenantId, "x-device-id": "una-handy", "x-role": "handy" },
+						headers: {
+							Upgrade: "websocket",
+							"x-tenant-id": tenantId,
+							"x-device-id": "una-handy",
+							"x-role": "handy",
+							// SEC-SESION: la Handy entra con su enlace vigente.
+							"x-enlace-hasta-ms": String(Date.now() + 8 * 60 * 60 * 1000),
+						},
 					}),
 				);
 

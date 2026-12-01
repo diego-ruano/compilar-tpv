@@ -78,6 +78,22 @@ pub struct PunchStatus {
     pub jornada_anterior: bool,
 }
 
+/// SEC-SESION · El evento `sesion:caducada`: la nube ha dado por terminada la sesión de quien usaba
+/// la Handy —su sesión personal (`sesion_caducada`) o el enlace del aparato (`enlace_caducado`)— y
+/// Rust ya la ha cerrado. La pantalla vuelve al login con `mensaje`, sin pedir otro logout.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct SesionCaducadaEvento {
+    pub codigo: crate::errors::ErrorCode,
+    /// Lo que se le dice a quien estaba dentro: el mensaje del código, igual que en el worker.
+    pub mensaje: String,
+}
+
+impl SesionCaducadaEvento {
+    pub fn de(codigo: crate::errors::ErrorCode) -> Self {
+        Self { codigo, mensaje: codigo.default_message().to_string() }
+    }
+}
+
 #[cfg(test)]
 mod tests_punch_status {
     use super::PunchStatus;
@@ -106,14 +122,6 @@ pub struct LoginUserArgs {
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct PunchStatusArgs {
     pub id_usuario: String,
-}
-
-#[derive(Debug, Clone, Deserialize, specta::Type)]
-pub struct SetTurnoPartidoInput {
-    pub id_usuario: String,
-    pub turno_partido: bool,
-    #[serde(default)]
-    pub fecha: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -205,8 +213,18 @@ pub struct ConfirmarCambioCorreoInput {
 /// las mandaba en cada fichaje, y los cuatro sitios que las recibían las descartaban. Un campo que
 /// se envía y nadie lee es peor que no tenerlo: el día que alguien lo cablee, el control horario
 /// pasa a creerse un valor del cuerpo de la petición, que es cualquier cosa.
+///
+/// SEC-SESION (9.8): la jornada partida viaja aquí, con el PIN, y no en un comando aparte sin él.
+/// `turno_partido` cambia la casilla del día en la misma escritura que el fichaje, antes de mirar
+/// qué parte toca: marcar «Partido» al fichar la segunda entrada entra. Sin `tipo`, sólo cambia la
+/// casilla (lo que hace falta cuando ya no queda fichaje que la lleve, como desmarcarla tras la
+/// salida de la primera parte). Quitarla con una segunda parte registrada no se puede.
 pub struct PunchInput {
     pub id_usuario: String,
     pub pin: String,
-    pub tipo: String,
+    /// `entrada` o `salida`; sin él, sólo `turno_partido`.
+    #[serde(default)]
+    pub tipo: Option<String>,
+    #[serde(default)]
+    pub turno_partido: Option<bool>,
 }

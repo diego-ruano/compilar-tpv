@@ -34,7 +34,6 @@ export const nombresComandos = {
     "get_today_punch_status": "getTodayPunchStatus",
     "punch": "punch",
     "complete_initial_setup": "completeInitialSetup",
-    "set_turno_partido_hoy": "setTurnoPartidoHoy",
     "login_recuperar_pin_solicitar": "loginRecuperarPinSolicitar",
     "login_recuperar_pin_confirmar": "loginRecuperarPinConfirmar",
     "correo_recuperacion_estado": "correoRecuperacionEstado",
@@ -276,7 +275,6 @@ type Argumentos = {
     "get_today_punch_status": { args: Parameters<Comandos["getTodayPunchStatus"]>[0] };
     "punch": { args: Parameters<Comandos["punch"]>[0] };
     "complete_initial_setup": { args: Parameters<Comandos["completeInitialSetup"]>[0] };
-    "set_turno_partido_hoy": { args: Parameters<Comandos["setTurnoPartidoHoy"]>[0] };
     "login_recuperar_pin_solicitar": { args: Parameters<Comandos["loginRecuperarPinSolicitar"]>[0] };
     "login_recuperar_pin_confirmar": { args: Parameters<Comandos["loginRecuperarPinConfirmar"]>[0] };
     "correo_recuperacion_estado": {  };

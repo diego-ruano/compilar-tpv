@@ -144,6 +144,9 @@ pub async fn tpv_server_post_json(
 /// SEC-01: es la otra mitad de la administración de dispositivos —lo llama únicamente
 /// Configuración → Vincular Handy—, así que va con el mismo candado que las rutas de
 /// `/v1/pair/…` del proxy. Repartir un código de emparejamiento es dar acceso al negocio.
+///
+/// SEC-SESION: el código lleva las horas del enlace que el negocio tiene puestas
+/// (`Horas_Enlace_Handy`, de la base de la Main): las que trabajará la Handy que se vincule con él.
 #[tauri::command]
 #[specta::specta]
 pub async fn pair_create(
@@ -151,7 +154,8 @@ pub async fn pair_create(
     state: State<'_, AppState>,
 ) -> Result<PairCreateResult, AppErrorDto> {
     state.exigir_rol(&[ADMIN]).await?;
-    Ok(uc::pair_create(&svc(&app)?).await?)
+    let configuracion = state.configuracion_repo().await?;
+    Ok(uc::pair_create(&svc(&app)?, configuracion.as_ref()).await?)
 }
 
 // AUD-24: aquí estaba `config_upload_initial_setup`, que subía a la nube el PIN que le dijeran para

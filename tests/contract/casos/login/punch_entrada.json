@@ -7,9 +7,7 @@
   ],
   "entrada": {
     "id_usuario": "user-1",
-    "tipo": "entrada",
-    "fecha": "2026-01-01",
-    "parte": 1
+    "tipo": "entrada"
   },
   "snapshot": {
     "Fichajes": "SELECT ID_Usuario, Parte, Estado, Cerrado_Automatico, CASE WHEN ID_Fichaje IS NOT NULL AND ID_Fichaje <> '' THEN 1 ELSE 0 END AS Tiene_Id, CASE WHEN Hora_Entrada IS NOT NULL THEN 1 ELSE 0 END AS Tiene_Entrada, CASE WHEN Hora_Salida IS NULL THEN 1 ELSE 0 END AS Sin_Salida FROM Fichajes"

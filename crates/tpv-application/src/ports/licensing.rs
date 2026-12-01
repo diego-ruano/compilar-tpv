@@ -210,7 +210,11 @@ pub trait PairingService: Send + Sync {
     }
     /// Solicita al worker un nuevo código de emparejamiento (modo `tpv`, firmado).
     /// Lo expone tipado a la UI para que el Main lo muestre (QR + código).
-    async fn pair_create(&self) -> AppResult<PairCreateResult>;
+    ///
+    /// SEC-SESION: `horas_enlace` son las que trabajará la Handy que se vincule con él
+    /// (`Business_Settings.Horas_Enlace_Handy`); la nube las guarda con el código y le da el enlace
+    /// al recoger su token.
+    async fn pair_create(&self, horas_enlace: i64) -> AppResult<PairCreateResult>;
 
     /// Sube los bytes de una imagen al worker (PUT firmado) → bucket R2. `path` es el path
     /// canónico (`/v1/images/images/{subcarpeta}/{archivo}`); el tenant lo deriva el worker

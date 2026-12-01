@@ -26,11 +26,12 @@ import { create } from "zustand";
 import type { ConexionHandy } from "@tpv/contracts";
 
 /**
- * Por qué la nube no deja entrar a este Handy. Son dos porque lo que hay que hacer es distinto:
- * `licencia` se arregla en la Main (renovarla) y este Handy se desbloquea solo; `dispositivo` se
- * arregla aquí, volviendo a vincularlo.
+ * Por qué la nube no deja entrar a este Handy. Se distinguen porque lo que hay que hacer es
+ * distinto: `licencia` se arregla en la Main (renovarla) y este Handy se desbloquea solo;
+ * `dispositivo` se arregla aquí, volviendo a vincularlo; `enlace` (SEC-SESION), también: han pasado
+ * las horas que la vinculación le dejaba trabajar.
  */
-export type MotivoRechazo = "dispositivo" | "licencia";
+export type MotivoRechazo = "dispositivo" | "licencia" | "enlace";
 
 type MainPresenceStore = {
 	generacion: number;

@@ -47,7 +47,6 @@ const { olvidarAvisosDeBasePerdida } = await import("../src/lib/basePerdida");
 const env = entorno as any;
 const deps = { firmarSesion, olvidarLicenciasCacheadas };
 
-const USUARIO = "00000000-0000-7000-8000-000000000001";
 const PERDIDA = { ok: false, code: "external", error: "tenant_db_perdida", message: MENSAJES.tenant_db_perdida };
 
 /** Un negocio con licencia activada y sin base. */
@@ -138,13 +137,16 @@ describe("un negocio que ya nació y se encuentra sin base", () => {
 
 	it("la Handy lo ve igual en sus lecturas", async () => {
 		await sinBase("base-perdida-handy", async (n) => {
-			const res = await app.request(
-				await peticionFirmada(deps, n, HANDY, "GET", `/v1/trabajadores/permisos/${USUARIO}`),
-				undefined,
-				{ ...env, ...n.entorno },
-			);
-			expect(res.status).toBe(503);
-			expect(await res.json()).toEqual(PERDIDA);
+			// SEC-SESION: también en una ruta que pide sesión personal, que se mira en la base del negocio.
+			// La base que falta va antes: no es que la sesión haya caducado.
+			for (const ruta of ["/v1/login/users", "/v1/trabajadores/permisos"]) {
+				const res = await app.request(await peticionFirmada(deps, n, HANDY, "GET", ruta), undefined, {
+					...env,
+					...n.entorno,
+				});
+				expect(res.status, ruta).toBe(503);
+				expect(await res.json(), ruta).toEqual(PERDIDA);
+			}
 		});
 	});
 

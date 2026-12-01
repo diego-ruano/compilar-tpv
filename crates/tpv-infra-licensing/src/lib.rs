@@ -172,6 +172,20 @@ fn no_encaja<T>(que: &str, e: &serde_json::Error) -> String {
     )
 }
 
+/// SEC-SESION · El cuerpo de `POST /v1/pair/create`: las horas del enlace que tendrá la Handy que se
+/// vincule con el código (`pair_requests.horas_enlace` en la base central).
+fn cuerpo_de_pair_create(horas_enlace: i64) -> JsonValue {
+    serde_json::json!({ "horas_enlace": horas_enlace })
+}
+
+#[cfg(test)]
+mod tests_cuerpo_de_pair_create {
+    #[test]
+    fn el_codigo_lleva_las_horas_del_enlace() {
+        assert_eq!(super::cuerpo_de_pair_create(12), serde_json::json!({ "horas_enlace": 12 }));
+    }
+}
+
 /* ===== Estado local (license_state.json) ===== */
 
 fn license_state_path(dir: &Path) -> PathBuf {
@@ -1712,11 +1726,13 @@ impl PairingService for PairingAdapter {
             .map_err(|e| AppError::sin_conexion(format!("la respuesta no ha llegado entera: {e}")))
     }
 
-    async fn pair_create(&self) -> AppResult<PairCreateResult> {
+    async fn pair_create(&self, horas_enlace: i64) -> AppResult<PairCreateResult> {
         // Reutiliza el POST firmado en modo `tpv` (el worker exige rol TPV + licencia activa)
         // y tipa la respuesta `{ ok, pairCode, pairSecret, expiresAtMs }`.
+        //
+        // SEC-SESION: con las horas que trabajará la Handy que se vincule con este código.
         let parsed = self
-            .tpv_server_post_json("tpv", "/v1/pair/create", JsonValue::Object(Default::default()))
+            .tpv_server_post_json("tpv", "/v1/pair/create", cuerpo_de_pair_create(horas_enlace))
             .await?;
         // AUD-28: sin el texto de serde, que citaría el código o el secreto del emparejamiento.
         serde_json::from_value(parsed)

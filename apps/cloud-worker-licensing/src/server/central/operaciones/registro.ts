@@ -23,7 +23,7 @@ import type { SqlSync } from "../../../lib/sql";
 import { acortarAMano, desrevocar, extenderAMano, revocarAMano } from "./administracion";
 import { canjearClave } from "./canje";
 import { emitirCobro, revertirCobro } from "./cobros";
-import { recogerTokenDeLaHandy } from "./emparejamiento";
+import { recogerTokenDeLaHandyConEnlace } from "./emparejamiento";
 import { trasladarLicencia } from "./traslado";
 
 /**
@@ -42,7 +42,9 @@ export const OPERACIONES = {
 	desrevocar,
 	extenderAMano,
 	acortarAMano,
-	recogerTokenDeLaHandy,
+	// SEC-SESION: da de alta la Handy con su enlace para trabajar. Sustituye a `recogerTokenDeLaHandy`,
+	// que daba de alta sin él y se ha retirado: con el mismo nombre habría cambiado de significado.
+	recogerTokenDeLaHandyConEnlace,
 } satisfies Readonly<Record<string, Operacion>>;
 
 /** Las operaciones, con la forma de sus datos y de su resultado. */

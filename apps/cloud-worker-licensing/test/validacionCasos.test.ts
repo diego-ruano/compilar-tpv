@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import casosJson from "../../../crates/tpv-domain/src/validacion_casos.json?raw";
 import { negocioPatchSchema } from "../src/domains/configuracion/configuracion.schemas";
+import { punchSchema } from "../src/domains/login/login.schemas";
 import {
 	createLoteSchema,
 	guardarCategoriaIngredienteSchema,
@@ -125,6 +126,8 @@ const VALIDADORES: Record<string, (entrada: Entrada) => Promise<Resultado>> = {
 		const r = await validarConMensaje(negocioPatchSchema, { patch: e });
 		return r.success ? { success: true, data: (r.data as { patch: unknown }).patch } : r;
 	},
+	// SEC-SESION (9.8): el fichaje, que lleva también la casilla del turno partido (o sólo ella).
+	fichaje: (e) => validarConMensaje(punchSchema, e),
 };
 
 describe("la validación del worker cuadra con la tabla compartida", () => {

@@ -125,6 +125,8 @@ export const alHub: MiddlewareHandler<{ Bindings: Env; Variables: TenantVars }> 
 		token: c.get("token"),
 		licHash: c.get("licHash"),
 		rol: c.get("rol"),
+		// SEC-SESION: el enlace de la Handy, de la misma fila que el rol.
+		enlaceHastaMs: c.get("enlaceHastaMs") ?? null,
 	};
 	// `tenantAuth` ya leyó el cuerpo para la firma y Hono lo guarda: esto no lo vuelve a leer de la red.
 	const cuerpo = c.req.raw.body ? await c.req.arrayBuffer() : undefined;

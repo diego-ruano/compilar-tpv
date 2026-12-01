@@ -10,6 +10,12 @@
 
 import type { MotivoRechazo } from "../../shared/stores/useMainPresence";
 
+/**
+ * SEC-SESION · El mensaje de `enlace_caducado`: el de `ENLACE_CADUCADO` en `tpv-contracts/src/errors.rs`
+ * y el de `MENSAJES` en el worker (`test/react/handyEsperaEncima.test.tsx` comprueba que es el mismo).
+ */
+export const MSG_ENLACE_CADUCADO = "Este aparato tiene que volver a vincularse en la Main para trabajar.";
+
 export default function HandyEsperandoMain({
 	conectando,
 	volcando,
@@ -26,9 +32,9 @@ export default function HandyEsperandoMain({
 	onIrAVinculacion: () => void;
 }) {
 	const { titulo, texto } = mensaje({ conectando, volcando, rechazo });
-	// Volver a vincular es la salida del dispositivo rechazado, así que ahí es la acción principal;
-	// en todo lo demás, lo que se espera es que la conexión vuelva.
-	const vincularEsLoPrincipal = rechazo === "dispositivo";
+	// Volver a vincular es la salida del dispositivo rechazado y del enlace caducado (SEC-SESION),
+	// así que ahí es la acción principal; en todo lo demás, lo que se espera es que la conexión vuelva.
+	const vincularEsLoPrincipal = rechazo === "dispositivo" || rechazo === "enlace";
 
 	return (
 		<div className="relative min-h-full w-full bg-slate-100 flex items-center justify-center p-6">
@@ -77,6 +83,15 @@ function mensaje(e: { conectando: boolean; volcando: boolean; rechazo: MotivoRec
 			titulo: "Este dispositivo ya no tiene acceso",
 			texto:
 				"El punto de venta principal ha retirado el acceso a esta Handy, o se ha vinculado a otro negocio. Para volver a usarla, vincúlala de nuevo con un código del TPV principal.",
+		};
+	}
+
+	if (e.rechazo === "enlace") {
+		// SEC-SESION: empieza por el mensaje de `enlace_caducado`, el mismo que da la nube (y el aviso
+		// de lo que se intentaba hacer), para que la pantalla y el aviso no cuenten dos cosas.
+		return {
+			titulo: "Hay que volver a vincular esta Handy",
+			texto: `${MSG_ENLACE_CADUCADO} Ha pasado el tiempo que le dejaba trabajar la vinculación: pide un código nuevo en el TPV principal y vincúlala de nuevo para seguir.`,
 		};
 	}
 

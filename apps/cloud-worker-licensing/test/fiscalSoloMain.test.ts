@@ -158,6 +158,16 @@ describe("dentro del TenantHub, que es por donde escribe toda ruta desplegada", 
 				},
 				estaAprovisionado: () => true,
 				aprovisionar: () => hub.aprovisionar("t-fiscal"),
+				// SEC-SESION: estas escrituras no van con persona (no hay `actor`): no se pregunta por ella.
+				abrirSesionPersonal: async () => {
+					throw new Error("sin sesión personal");
+				},
+				sesionPersonal: async () => {
+					throw new Error("sin sesión personal");
+				},
+				cerrarSesionPersonal: async () => {
+					throw new Error("sin sesión personal");
+				},
 			};
 			// Sin `TenantHub` en el entorno: dentro del DO no hay RPC.
 			const escribir = (opId: string, sql: string) =>

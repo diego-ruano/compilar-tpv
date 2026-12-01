@@ -14,7 +14,7 @@ use chrono::Local;
 use crate::ejecutor::Value;
 
 use tpv_application::error::{AppError, AppResult};
-use tpv_application::ports::login::LoginRepository;
+use tpv_application::ports::login::{LoginConcedido, LoginRepository};
 use tpv_contracts::login::{LoginOk, PunchParte, PunchStatus, SetupPendiente, UserListItem};
 use tpv_domain::login::{
     hash_needs_upgrade, hash_pin, verify_pin, LoginUserRecord, SetupInfo,
@@ -454,13 +454,65 @@ async fn exec_apply_initial_setup<C: Writer>(
     Ok(())
 }
 
+/// SEC-SESION (9.8): la casilla del turno partido del día `fecha`, dentro de la escritura del
+/// fichaje y antes de mirar qué parte toca. Quitarla con una segunda parte registrada no se puede
+/// (la frase de `validar_cambio_turno_partido`), y el error deshace también el fichaje.
+///
+/// La sentencia lleva la misma condición, como la del worker (`marcarTurnoPartido`): lo que se
+/// replica lo aplica la nube con sus datos, y allí puede haber una segunda parte que aquí no se ve.
+async fn escribir_turno_partido<C: Writer>(
+    conn: &C,
+    id_usuario: &str,
+    fecha: &str,
+    turno_partido: bool,
+) -> AppResult<()> {
+    let mut partes = conn
+        .query(
+            "SELECT 1 FROM Fichajes WHERE ID_Usuario=?1 AND Fecha=?2 AND Parte=2 LIMIT 1;",
+            vec![Value::Text(id_usuario.to_string()), Value::Text(fecha.to_string())],
+        )
+        .await
+        .map_err(db_err)?;
+    let hay_segunda = partes.next().await.map_err(db_err)?.is_some();
+    tpv_domain::login::validar_cambio_turno_partido(turno_partido, hay_segunda)
+        .map_err(AppError::conflict)?;
+
+    conn.execute(
+        r#"
+        INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido)
+        SELECT ?1, ?2, ?3
+        WHERE ?3 = 1 OR NOT EXISTS (
+          SELECT 1 FROM Fichajes WHERE ID_Usuario = ?1 AND Fecha = ?2 AND Parte = 2
+        )
+        ON CONFLICT(ID_Usuario, Fecha) DO UPDATE SET
+          Turno_Partido = excluded.Turno_Partido;
+        "#,
+        vec![
+            Value::Text(id_usuario.to_string()),
+            Value::Text(fecha.to_string()),
+            Value::Integer(if turno_partido { 1 } else { 0 }),
+        ],
+    )
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// El fichaje (`tipo`: `entrada` o `salida`) y, con él o sin él, la casilla del turno partido, en
+/// una sola transacción: si algo no toca, no queda nada (SEC-SESION 9.8).
+///
+/// El día del turno partido es el del fichaje: hoy en una entrada; en una salida, o sin fichaje, el
+/// de la jornada en curso (un turno de noche que empezó ayer) o, sin ella, hoy. Se escribe antes de
+/// [`get_turno_partido_for`], así que marcar «Partido» al fichar la segunda entrada entra.
+///
 /// `pub(crate)` para que el harness de contrato pueda comprobar el EFECTO del fichaje sin pasar por
 /// la verificación del PIN (que es lo que mantenía a `punch` fuera del harness — y por ese hueco
 /// entró TRAB-07, el INSERT del worker sin `ID_Fichaje`).
 pub(crate) async fn exec_punch<C: Writer>(
     conn: &C,
     id_usuario: &str,
-    tipo: &str,
+    tipo: Option<&str>,
+    turno_partido: Option<bool>,
 ) -> AppResult<PunchStatus> {
     // TRAB-02: el control horario debe ser VERAZ, así que la fecha y la hora las pone el equipo que
     // ficha y NO viajan en la petición — llegaron a viajar, sin que nadie las leyera, y ya ni
@@ -470,7 +522,23 @@ pub(crate) async fn exec_punch<C: Writer>(
     let hora_evento = now_iso();
 
     let res: AppResult<PunchStatus> = conn.transaccion(async {
+        let Some(tipo) = tipo else {
+            // Sólo la casilla: la de la jornada en curso, o la de hoy.
+            let Some(partido) = turno_partido else {
+                return Err(AppError::validation("Falta si es entrada o salida."));
+            };
+            let dia = match fichaje_en_curso(conn, id_usuario).await? {
+                Some((_, f)) => f,
+                None => fecha.clone(),
+            };
+            escribir_turno_partido(conn, id_usuario, &dia, partido).await?;
+            return build_punch_status(conn, id_usuario, &dia, &fecha).await;
+        };
+
         if tipo == "entrada" {
+            if let Some(partido) = turno_partido {
+                escribir_turno_partido(conn, id_usuario, &fecha, partido).await?;
+            }
             // RI-05: el abierto que bloquea puede ser de ayer (un turno de noche sin cerrar).
             if fichaje_en_curso(conn, id_usuario).await?.is_some() {
                 return Err(AppError::conflict(
@@ -560,7 +628,12 @@ pub(crate) async fn exec_punch<C: Writer>(
         } else {
             // RI-05: la jornada en curso, aunque empezara ayer. El estado que se devuelve es el
             // de SU día, que es el que se acaba de completar.
-            let Some((id_f, fecha_jornada)) = fichaje_en_curso(conn, id_usuario).await? else {
+            let en_curso = fichaje_en_curso(conn, id_usuario).await?;
+            if let Some(partido) = turno_partido {
+                let dia = en_curso.as_ref().map(|(_, f)| f.as_str()).unwrap_or(&fecha);
+                escribir_turno_partido(conn, id_usuario, dia, partido).await?;
+            }
+            let Some((id_f, fecha_jornada)) = en_curso else {
                 // TRA-INC-04: si la salida la acaba de fichar otro equipo (una Handy), se dice eso;
                 // «primero ficha entrada» confundía a quien ya había entrado.
                 if salida_reciente(conn, id_usuario).await? {
@@ -724,7 +797,7 @@ impl LoginRepository for SqliteLoginRepository {
         })
     }
 
-    async fn login(&self, id_usuario: &str, pin: &str) -> AppResult<LoginOk> {
+    async fn login(&self, id_usuario: &str, pin: &str) -> AppResult<LoginConcedido> {
         let rec = {
             let db = self.db.read().await;
             query_login_record(&db, id_usuario)
@@ -750,7 +823,8 @@ impl LoginRepository for SqliteLoginRepository {
             }
         }
 
-        Ok(LoginOk {
+        // SEC-SESION: el login de la Main es local; no abre ninguna sesión personal en la nube.
+        Ok(LoginConcedido::local(LoginOk {
             id_usuario: rec.id_usuario,
             id_trabajador: rec.id_trabajador,
             nombre: rec.nombre,
@@ -760,7 +834,7 @@ impl LoginRepository for SqliteLoginRepository {
             requiere_setup: rec.requiere_setup,
             // SEC-SESION: la Main no tiene enlace; lo tiene cada Handy, y se lo da la nube.
             enlace_hasta_ms: None,
-        })
+        }))
     }
 
     /// No pide PIN actual: el setup del primer arranque ocurre ANTES del login, así que no hay
@@ -832,7 +906,15 @@ impl LoginRepository for SqliteLoginRepository {
         Ok(())
     }
 
-    async fn punch(&self, id_usuario: &str, pin: &str, tipo: &str) -> AppResult<PunchStatus> {
+    /// SEC-SESION (9.8): también el turno partido, que antes se cambiaba sin PIN
+    /// (`set_turno_partido`); ahora pasa por el mismo PIN y el mismo freno que el fichaje.
+    async fn punch(
+        &self,
+        id_usuario: &str,
+        pin: &str,
+        tipo: Option<&str>,
+        turno_partido: Option<bool>,
+    ) -> AppResult<PunchStatus> {
         let (hash, sin_pin) = {
             let db = self.db.read().await;
             query_password_hash(&db, id_usuario)
@@ -843,54 +925,7 @@ impl LoginRepository for SqliteLoginRepository {
         comprobar_pin(&self.db, id_usuario, pin, &hash, sin_pin).await?;
 
         let db = self.db.write().await;
-        exec_punch(&db, id_usuario, tipo).await
-    }
-
-    async fn set_turno_partido(
-        &self,
-        id_usuario: &str,
-        fecha: Option<String>,
-        turno_partido: bool,
-    ) -> AppResult<()> {
-        let db = self.db.write().await;
-        // Sin fecha, la de la jornada en curso (un turno de noche que empezó ayer) o la de hoy. La
-        // pantalla ya no manda la de lo que tenía a la vista: si era una jornada que había
-        // caducado (marcar «Partido» antes de fichar, pasada la medianoche), se guardaba en el día
-        // de ayer y la de hoy se quedaba sin él.
-        let fecha = match fecha {
-            Some(f) => f,
-            None => match fichaje_en_curso(&db, id_usuario).await? {
-                Some((_, f)) => f,
-                None => today_ymd(),
-            },
-        };
-
-        // El WriteGuard excluye cualquier otra escritura hasta guardar el cambio.
-        let mut partes = db.query(
-            "SELECT 1 FROM Fichajes WHERE ID_Usuario=?1 AND Fecha=?2 AND Parte=2 LIMIT 1;",
-            vec![Value::Text(id_usuario.to_string()), Value::Text(fecha.clone())],
-        ).await.map_err(db_err)?;
-        let hay_segunda = partes.next().await.map_err(db_err)?.is_some();
-        tpv_domain::login::validar_cambio_turno_partido(turno_partido, hay_segunda)
-            .map_err(AppError::conflict)?;
-
-        db.execute(
-            r#"
-            INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido)
-            VALUES (?1, ?2, ?3)
-            ON CONFLICT(ID_Usuario, Fecha) DO UPDATE SET
-              Turno_Partido = excluded.Turno_Partido;
-            "#,
-            vec![
-                Value::Text(id_usuario.to_string()),
-                Value::Text(fecha),
-                Value::Integer(if turno_partido { 1 } else { 0 }),
-            ],
-        )
-        .await
-        .map_err(db_err)?;
-
-        Ok(())
+        exec_punch(&db, id_usuario, tipo, turno_partido).await
     }
 }
 
@@ -930,32 +965,33 @@ mod tests_fichajes_colgados {
         }
         let repo = SqliteLoginRepository::new(db.clone());
         let acceder = || tpv_application::use_cases::login::login_user(&repo, None,
-            LoginUserArgs { id_usuario: "u1".into(), pin: "1234".into() });
+            LoginUserArgs { id_usuario: "u1".into(), pin: "1234".into() }, &|_| {});
         assert!(matches!(acceder().await, Err(AppError::Validation(_))));
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "entrada").await.unwrap();
+            exec_punch(&w, "u1", Some("entrada"), None).await.unwrap();
         }
         assert!(acceder().await.is_ok());
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await.unwrap();
+            exec_punch(&w, "u1", Some("salida"), None).await.unwrap();
         }
         assert!(acceder().await.is_ok(), "la jornada continua cerrada permite acceder");
-        repo.set_turno_partido("u1", None, true).await.unwrap();
+        // SEC-SESION (9.8): la casilla, sin fichaje, con el PIN.
+        repo.punch("u1", "1234", None, Some(true)).await.unwrap();
         assert!(matches!(acceder().await, Err(AppError::Validation(_))), "la pausa requiere la segunda entrada");
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "entrada").await.unwrap();
+            exec_punch(&w, "u1", Some("entrada"), None).await.unwrap();
         }
         assert!(acceder().await.is_ok());
-        assert!(matches!(repo.set_turno_partido("u1", None, false).await, Err(AppError::Conflict(_))));
+        assert!(matches!(repo.punch("u1", "1234", None, Some(false)).await, Err(AppError::Conflict(_))));
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await.unwrap();
+            exec_punch(&w, "u1", Some("salida"), None).await.unwrap();
         }
         assert!(acceder().await.is_ok(), "la jornada partida cerrada permite acceder");
-        assert!(repo.set_turno_partido("u1", None, false).await.is_err());
+        assert!(repo.punch("u1", "1234", None, Some(false)).await.is_err());
         assert_eq!(repo.get_today_punch_status("u1").await.unwrap().partes.len(), 2, "el login no ficha");
         assert!(!repo.get_today_punch_status("u1").await.unwrap().jornada_anterior, "la de hoy no es de ayer");
     }
@@ -1075,7 +1111,7 @@ mod tests_fichajes_colgados {
 
         let r = {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await
+            exec_punch(&w, "u1", Some("salida"), None).await
         };
         match r {
             Err(AppError::Conflict(m)) => assert_eq!(m, "La salida ya está fichada."),
@@ -1087,7 +1123,7 @@ mod tests_fichajes_colgados {
         let (db, _dir) = db_con_usuario().await;
         let r = {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await
+            exec_punch(&w, "u1", Some("salida"), None).await
         };
         match r {
             Err(AppError::Conflict(m)) => {
@@ -1105,7 +1141,7 @@ mod tests_fichajes_colgados {
         abierto_hace(&db, "jornada", 3).await;
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await.unwrap();
+            exec_punch(&w, "u1", Some("salida"), None).await.unwrap();
         }
         let json = {
             let g = db.read().await;
@@ -1168,7 +1204,7 @@ mod tests_fichajes_colgados {
 
         let status = {
             let w = db.write().await;
-            exec_punch(&w, "u1", "salida").await.unwrap()
+            exec_punch(&w, "u1", Some("salida"), None).await.unwrap()
         };
 
         assert_eq!(estado(&db, "noche").await, ("CERRADO".into(), 0));
@@ -1210,21 +1246,146 @@ mod tests_fichajes_colgados {
         rows.next().await.unwrap().map(|r| v_i64(r.get_value(0).unwrap()).unwrap_or(0))
     }
 
+    /// Sólo la casilla (SEC-SESION 9.8).
+    async fn marcar(db: &Db, partido: bool) -> AppResult<PunchStatus> {
+        let w = db.write().await;
+        exec_punch(&w, "u1", None, Some(partido)).await
+    }
+
     #[tokio::test]
-    async fn sin_fecha_el_turno_partido_va_a_la_jornada_en_curso_o_a_hoy() {
-        // La pantalla ya no manda la fecha de lo que tenía a la vista, que podía ser una jornada
+    async fn sin_fichaje_el_turno_partido_va_a_la_jornada_en_curso_o_a_hoy() {
+        // La pantalla no manda la fecha de lo que tenía a la vista, que podía ser una jornada
         // caducada: el día lo elige el repositorio.
         let (db, _dir) = db_con_usuario().await;
-        let repo = SqliteLoginRepository::new(db.clone());
-        repo.set_turno_partido("u1", None, true).await.unwrap();
+        let estado = marcar(&db, true).await.unwrap();
         assert_eq!(partido_del_dia(&db, &today_ymd()).await, Some(1));
+        assert_eq!((estado.fecha, estado.turno_partido), (today_ymd(), 1), "devuelve el estado de ese día");
 
         let (db, _dir) = db_con_usuario().await;
         abierto_ayer_hace(&db, "noche", 3).await;
-        let repo = SqliteLoginRepository::new(db.clone());
-        repo.set_turno_partido("u1", None, true).await.unwrap();
+        let estado = marcar(&db, true).await.unwrap();
         assert_eq!(partido_del_dia(&db, &ayer()).await, Some(1));
         assert_eq!(partido_del_dia(&db, &today_ymd()).await, None);
+        assert!(estado.jornada_anterior);
+    }
+
+    /// El turno partido y las partes de hoy de `u1`.
+    async fn jornada(db: &Db) -> (Option<i64>, Vec<(i64, bool)>) {
+        let g = db.read().await;
+        let mut rows = g
+            .query(
+                "SELECT Parte, Hora_Salida IS NOT NULL FROM Fichajes WHERE ID_Usuario = 'u1' ORDER BY Parte;",
+                Vec::<Value>::new(),
+            )
+            .await
+            .unwrap();
+        let mut partes = vec![];
+        while let Some(r) = rows.next().await.unwrap() {
+            partes.push((v_i64(r.get_value(0).unwrap()).unwrap(), v_i64(r.get_value(1).unwrap()).unwrap() == 1));
+        }
+        drop(rows);
+        drop(g);
+        (partido_del_dia(db, &today_ymd()).await, partes)
+    }
+
+    async fn fichar(db: &Db, tipo: &str, partido: Option<bool>) -> AppResult<PunchStatus> {
+        let w = db.write().await;
+        exec_punch(&w, "u1", Some(tipo), partido).await
+    }
+
+    const NO_SE_QUITA: &str = "No puedes quitar el turno partido: ya hay un segundo tramo registrado";
+
+    /// SEC-SESION (9.8, replica-y-do-1): marcar «Partido» al fichar la segunda entrada va en la misma
+    /// escritura, y antes de mirar qué parte toca: si no, «Hoy no tienes turno partido».
+    #[tokio::test]
+    async fn la_segunda_entrada_con_el_partido_marcado_en_el_mismo_fichaje() {
+        let (db, _dir) = db_con_usuario().await;
+        fichar(&db, "entrada", None).await.unwrap();
+        fichar(&db, "salida", None).await.unwrap();
+        let antes = outbox(&db).await;
+
+        let estado = fichar(&db, "entrada", Some(true)).await.unwrap();
+
+        assert_eq!(estado.turno_partido, 1);
+        assert_eq!(jornada(&db).await, (Some(1), vec![(1, true), (2, false)]));
+        assert_eq!(outbox(&db).await, antes + 1, "una sola operación, con las dos sentencias");
+    }
+
+    /// Lo que no se puede quitar no se quita, y el fichaje que lo llevaba tampoco entra.
+    #[tokio::test]
+    async fn con_la_segunda_parte_no_se_quita_ni_con_ni_sin_fichaje() {
+        let (db, _dir) = db_con_usuario().await;
+        fichar(&db, "entrada", None).await.unwrap();
+        fichar(&db, "salida", None).await.unwrap();
+        fichar(&db, "entrada", Some(true)).await.unwrap();
+        let antes = outbox(&db).await;
+
+        for r in [fichar(&db, "salida", Some(false)).await, marcar(&db, false).await] {
+            match r {
+                Err(AppError::Conflict(m)) => assert_eq!(m, NO_SE_QUITA),
+                otro => panic!("{otro:?}"),
+            }
+        }
+        assert_eq!(jornada(&db).await, (Some(1), vec![(1, true), (2, false)]), "la segunda parte sigue abierta");
+        assert_eq!(outbox(&db).await, antes, "no sube nada");
+
+        // Con la casilla como está, la salida entra.
+        fichar(&db, "salida", Some(true)).await.unwrap();
+        assert_eq!(jornada(&db).await, (Some(1), vec![(1, true), (2, true)]));
+    }
+
+    /// El caso de replica-y-do-1: marcó «Partido», fichó la salida y no vuelve. Sin fichaje que la
+    /// lleve, la casilla se quita sola y puede entrar (RI-83).
+    #[tokio::test]
+    async fn tras_la_primera_salida_se_quita_sin_fichaje_y_se_puede_entrar() {
+        use tpv_contracts::login::LoginUserArgs;
+        let (db, _dir) = db_con_usuario().await;
+        {
+            let w = db.write().await;
+            w.raw().execute("UPDATE Usuarios SET Password_Hash=?1 WHERE ID_Usuario='u1';",
+                vec![Value::Text(hash_pin("1234").unwrap())]).await.unwrap();
+        }
+        let repo = SqliteLoginRepository::new(db.clone());
+        let acceder = || tpv_application::use_cases::login::login_user(&repo, None,
+            LoginUserArgs { id_usuario: "u1".into(), pin: "1234".into() }, &|_| {});
+        fichar(&db, "entrada", Some(true)).await.unwrap();
+        fichar(&db, "salida", None).await.unwrap();
+        assert!(matches!(acceder().await, Err(AppError::Validation(_))), "en la pausa no entra");
+
+        let estado = repo.punch("u1", "1234", None, Some(false)).await.unwrap();
+
+        assert_eq!(estado.turno_partido, 0);
+        assert_eq!(jornada(&db).await, (Some(0), vec![(1, true)]));
+        assert!(acceder().await.is_ok());
+    }
+
+    /// Un fichaje que no toca deshace también la casilla que llevaba.
+    #[tokio::test]
+    async fn un_fichaje_rechazado_no_deja_la_casilla() {
+        let (db, _dir) = db_con_usuario().await;
+        fichar(&db, "entrada", None).await.unwrap();
+        let antes = outbox(&db).await;
+
+        let r = fichar(&db, "entrada", Some(true)).await;
+
+        assert!(matches!(r, Err(AppError::Conflict(_))), "{r:?}");
+        assert_eq!(jornada(&db).await, (None, vec![(1, false)]));
+        assert_eq!(outbox(&db).await, antes);
+    }
+
+    /// Lo que se replica lleva la condición: la nube no quita la casilla si allí hay segunda parte.
+    #[tokio::test]
+    async fn la_casilla_que_sube_lleva_su_condicion() {
+        let (db, _dir) = db_con_usuario().await;
+        marcar(&db, false).await.unwrap();
+        let g = db.read().await;
+        let mut rows = g
+            .query("SELECT Statements_Json FROM _Sync_Outbox;", Vec::<Value>::new())
+            .await
+            .unwrap();
+        let json = crate::mapping::v_string(rows.next().await.unwrap().unwrap().get_value(0).unwrap())
+            .unwrap_or_default();
+        assert!(json.contains("INSERT INTO Fichaje_Dia") && json.contains("NOT EXISTS"), "{json}");
     }
 
     #[tokio::test]
@@ -1234,7 +1395,7 @@ mod tests_fichajes_colgados {
 
         let r = {
             let w = db.write().await;
-            exec_punch(&w, "u1", "entrada").await
+            exec_punch(&w, "u1", Some("entrada"), None).await
         };
 
         assert!(matches!(r, Err(AppError::Conflict(_))), "{r:?}");
@@ -1251,8 +1412,8 @@ mod tests_fichajes_colgados {
 
         {
             let w = db.write().await;
-            exec_punch(&w, "u1", "entrada").await.unwrap();
-            exec_punch(&w, "u1", "salida").await.unwrap();
+            exec_punch(&w, "u1", Some("entrada"), None).await.unwrap();
+            exec_punch(&w, "u1", Some("salida"), None).await.unwrap();
         }
 
         assert_eq!(estado(&db, "olvidada").await, ("ABIERTO".into(), 0));
@@ -1520,9 +1681,10 @@ mod tests_sin_pin {
         let (db, _dir) = db_con_usuario(1).await;
         let repo = SqliteLoginRepository::new(db.clone());
 
-        repo.punch("u1", "", "entrada").await.unwrap();
-        let ok = tpv_application::use_cases::login::login_user(&repo, None, entrar("")).await.unwrap();
-        assert_eq!(ok.id_usuario, "u1");
+        repo.punch("u1", "", Some("entrada"), None).await.unwrap();
+        let entrado = tpv_application::use_cases::login::login_user(&repo, None, entrar(""), &|_| {}).await.unwrap();
+        assert_eq!(entrado.ok.id_usuario, "u1");
+        assert!(entrado.sesion_personal.is_none(), "SEC-SESION: la Main no abre sesión en la nube");
 
         let lista = repo.list_login_users().await.unwrap();
         assert!(lista.iter().any(|u| u.id_usuario == "u1" && u.sin_pin));
@@ -1533,10 +1695,10 @@ mod tests_sin_pin {
         let (db, _dir) = db_con_usuario(0).await;
         let repo = SqliteLoginRepository::new(db.clone());
 
-        assert!(matches!(repo.punch("u1", "", "entrada").await, Err(AppError::Validation(_))));
+        assert!(matches!(repo.punch("u1", "", Some("entrada"), None).await, Err(AppError::Validation(_))));
         assert!(matches!(repo.login("u1", "").await, Err(AppError::Validation(_))));
-        repo.punch("u1", "1234", "entrada").await.unwrap();
-        tpv_application::use_cases::login::login_user(&repo, None, entrar("1234")).await.unwrap();
+        repo.punch("u1", "1234", Some("entrada"), None).await.unwrap();
+        tpv_application::use_cases::login::login_user(&repo, None, entrar("1234"), &|_| {}).await.unwrap();
 
         let lista = repo.list_login_users().await.unwrap();
         assert!(lista.iter().any(|u| u.id_usuario == "u1" && !u.sin_pin));
@@ -1549,7 +1711,7 @@ mod tests_sin_pin {
         for _ in 0..7 {
             let _ = repo.login("u1", "0000").await;
         }
-        assert!(repo.punch("u1", "1234", "entrada").await.is_err(), "el freno de LOGIN-01 está puesto");
+        assert!(repo.punch("u1", "1234", Some("entrada"), None).await.is_err(), "el freno de LOGIN-01 está puesto");
 
         {
             let w = db.write().await;
@@ -1558,7 +1720,7 @@ mod tests_sin_pin {
                 .await
                 .unwrap();
         }
-        repo.punch("u1", "", "entrada").await.unwrap();
+        repo.punch("u1", "", Some("entrada"), None).await.unwrap();
     }
 }
 

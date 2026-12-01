@@ -45,4 +45,16 @@ describe("los permisos de la sesión", () => {
 		// El login no dice «Inicia sesión para hacer esto», que es para quien intenta una acción.
 		expect(motivoDeCierre(sinSesion, sinSesion.message)).toBe(MSG_SESION_NO_VALIDA);
 	});
+
+	it("SEC-SESION: si la nube ha dado por terminada la sesión o el enlace, se cierra y el login dice su motivo", () => {
+		// Rust ya la ha cerrado y lo avisa (`sesion:caducada`); si la lectura que falla llega antes
+		// que el aviso, no se enseña «No se han podido leer tus permisos».
+		const caducada = { code: "sesion_caducada", message: "Tu sesión ha caducado. Vuelve a entrar." };
+		const enlace = { code: "enlace_caducado", message: "Este aparato tiene que volver a vincularse en la Main para trabajar." };
+		for (const e of [caducada, enlace]) {
+			expect(estadoPermisos({ isError: true, error: e, hayDatos: true }), e.code).toBe("cerrar_sesion");
+			expect(estadoPermisos({ isError: true, error: e, hayDatos: false }), e.code).toBe("cerrar_sesion");
+			expect(motivoDeCierre(e, e.message)).toBe(e.message);
+		}
+	});
 });

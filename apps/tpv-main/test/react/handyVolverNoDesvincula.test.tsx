@@ -333,6 +333,8 @@ it("sin Main, el código de otra Main sustituye el vínculo, y sólo entonces", 
 it.each([
 	["dispositivo", "Este dispositivo ya no tiene acceso", "Vincular de nuevo"],
 	["licencia", "La licencia del negocio no está activa", "← Ir a vinculación"],
+	// SEC-SESION: con el enlace caducado, volver a vincular es también lo principal.
+	["enlace", "Hay que volver a vincular esta Handy", "Vincular de nuevo"],
 ] as const)("una Handy rechazada por la nube (%s) va al selector sin pedir nada", async (rechazo, titulo, boton) => {
 	arrancarHandy({ mainOnline: null, rechazo });
 	expect(await screen.findByText(titulo)).toBeInTheDocument();
@@ -442,9 +444,11 @@ it("el backend de mentira es el del fuente de Rust", () => {
 	expect(sustituir).toContain("state.cerrar_sesion().await;");
 	expect(sustituir).toContain("uc::handy_set_token(&service, args)?;");
 
-	// `logout` no exige nada y deja la sesión en None.
+	// `logout` no exige nada y deja la sesión en None. SEC-SESION: en la Handy cierra además la
+	// sesión personal en la nube, con el token que acaba de quitar.
 	const logout = cuerpo(login, "pub async fn logout(", "#[tauri::command]");
-	expect(logout).toContain("state.cerrar_sesion().await;");
+	expect(logout).toContain("if let Some(credencial) = state.cerrar_sesion().await");
+	expect(logout).toContain("uc::cerrar_sesion_personal(repo.as_ref(), credencial.token())");
 	expect(logout).not.toMatch(/exigir_|state\.sesion\(\)/);
 
 	// `handy_get_tenant`: el almacén sin contestar es un error, no «no hay vínculo».

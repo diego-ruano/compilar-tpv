@@ -86,7 +86,7 @@ impl PairingService for Nube {
             otro => Err(AppError::external(format!("respuesta no prevista para {otro}"))),
         }
     }
-    async fn pair_create(&self) -> AppResult<PairCreateResult> {
+    async fn pair_create(&self, _: i64) -> AppResult<PairCreateResult> {
         unimplemented!()
     }
     async fn upload_image(&self, _: &str, _: &str, _: &str, _: Vec<u8>, _: &str) -> AppResult<ResultadoSubidaImagen> {

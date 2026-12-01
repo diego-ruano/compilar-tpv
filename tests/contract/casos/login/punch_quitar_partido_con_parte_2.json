@@ -1,0 +1,19 @@
+{
+  "descripcion": "SEC-SESION (9.8): quitar «Partido» sin fichaje cuando la jornada ya tiene su segunda parte. No se puede, como antes con el comando aparte: los dos lados lo rechazan y la casilla sigue marcada.",
+  "comando": "login.punch",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido) VALUES ('user-1', date('now','localtime'), 1);",
+    "INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Hora_Salida, Estado, Cerrado_Automatico) VALUES ('fich-1', 'user-1', date('now','localtime'), 1, datetime('now','localtime','-8 hours'), datetime('now','localtime','-6 hours'), 'CERRADO', 0);",
+    "INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Hora_Salida, Estado, Cerrado_Automatico) VALUES ('fich-2', 'user-1', date('now','localtime'), 2, datetime('now','localtime','-4 hours'), datetime('now','localtime','-1 hours'), 'CERRADO', 0);"
+  ],
+  "entrada": {
+    "rechazo": "conflict",
+    "id_usuario": "user-1",
+    "turno_partido": false
+  },
+  "snapshot": {
+    "Fichaje_Dia": "SELECT ID_Usuario, Turno_Partido FROM Fichaje_Dia"
+  }
+}

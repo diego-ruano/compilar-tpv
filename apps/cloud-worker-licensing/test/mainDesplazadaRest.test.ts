@@ -47,7 +47,6 @@ const deps = { firmarSesion, olvidarLicenciasCacheadas };
 const PIDE_LA_MAIN = /SELECT main_device_id\s+FROM\s+licenses\s+WHERE\s+tenant_id=\?/;
 
 const OTRA_MAIN = "la-main-nueva";
-const USUARIO = "00000000-0000-7000-8000-000000000001";
 
 type Hub = {
 	/** Cuántas veces ha preguntado el hub a la base central quién es la Main. */
@@ -93,9 +92,12 @@ function hubDe(n: Negocio): Hub {
 /** `/v1/sync/changes`: una ruta que sólo es de la Main. */
 const cambios = (n: Negocio) => pedirFirmado(deps, app, n, "/v1/sync/changes", { cuerpo: { since: 0 } });
 
-/** Una lectura que también hace una Handy. */
+/**
+ * Una lectura que también hace una Handy. SEC-SESION: una que no pide sesión personal (la lista de quién
+ * puede entrar), para que lo que se vea sea el veto de la Main y no la falta de persona.
+ */
 const permisos = async (n: Negocio, deviceId: string) =>
-	app.request(await peticionFirmada(deps, n, deviceId, "GET", `/v1/trabajadores/permisos/${USUARIO}`), undefined, {
+	app.request(await peticionFirmada(deps, n, deviceId, "GET", "/v1/login/users"), undefined, {
 		...env,
 		...n.entorno,
 	});

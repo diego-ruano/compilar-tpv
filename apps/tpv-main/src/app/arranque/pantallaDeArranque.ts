@@ -75,8 +75,7 @@ export type Arranque = {
 
 export function decidirArranque(e: EntradaArranque): Arranque {
 	const mainLista = e.modo === "tpv" && e.gate !== null && e.gate.allowed;
-	const handyTrabajando =
-		e.modo === "handy" && e.handyEmparejado && e.mainOnline === true && !e.mainVolcando;
+	const handyTrabajando = e.modo === "handy" && e.handyEmparejado && handyConMain(e);
 
 	const motivo = e.gate?.reason;
 	const avisoCaducidad: AvisoCaducidad | null =
@@ -94,6 +93,15 @@ export function decidirArranque(e: EntradaArranque): Arranque {
 	};
 }
 
+/**
+ * El Handy tiene Main y nada se lo impide. Un rechazo de la nube manda aunque la presencia diga que hay
+ * Main (SEC-SESION: con el enlace caducado, la espera con «Vincular de nuevo» va siempre, a pantalla
+ * entera o encima de lo que haya). Rust no publica las dos cosas a la vez; esto es por si acaso.
+ */
+function handyConMain(e: EntradaArranque): boolean {
+	return e.mainOnline === true && !e.mainVolcando && e.rechazoHandy === null;
+}
+
 function pantalla(e: EntradaArranque): Pantalla {
 	if (e.modo === "loading" || e.licenciaCargando) return { tipo: "cargando" };
 	if (e.modo === null) return { tipo: "elegir_modo" };
@@ -102,7 +110,7 @@ function pantalla(e: EntradaArranque): Pantalla {
 		// SYN-INC-08: sin saber todavía si hay vínculo, no se pide vincular: es la pantalla de carga.
 		if (e.handyLeyendoVinculo) return { tipo: "cargando" };
 		if (!e.handyEmparejado) return { tipo: "handy_vincular" };
-		if (e.mainOnline === true && !e.mainVolcando) return { tipo: "handy_app", espera: null };
+		if (handyConMain(e)) return { tipo: "handy_app", espera: null };
 		const espera: EsperaHandy = {
 			// Un rechazo NO es estar conectando: la nube ya ha contestado, y lo que ha dicho es
 			// que no. Confundirlos es lo que dejaba la pantalla girando para siempre.

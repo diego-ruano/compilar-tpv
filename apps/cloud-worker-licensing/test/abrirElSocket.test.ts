@@ -29,6 +29,8 @@ import { bytesToB64 } from "../src/server/utils/base64";
 const env = entorno as any;
 const TENANT = "negocio-socket";
 const CLAVE = "Q2xhdmVQdWJsaWNhRGVQcnVlYmFzMDEyMzQ1Njc4OTA=";
+/** SEC-SESION: hasta cuándo trabaja la Handy vigente de la central de la prueba. */
+const ENLACE_VIGENTE = Date.now() + 8 * 60 * 60 * 1000;
 
 /** La base central de la prueba, y sus viajes: el método de cada llamada que le llega (un lote es una). */
 type Central = { central: CentralDePrueba; viajes: string[] };
@@ -38,20 +40,26 @@ async function conCentral<R>(prueba: (central: Central) => Promise<R>): Promise<
 	const real = await centralDePrueba();
 	const ahora = Date.now();
 	await filasDe(real, `INSERT INTO tenants (tenant_id) VALUES (?);`, TENANT);
-	for (const [id, rol, clave, revocado] of [
-		["main-1", "tpv", CLAVE, null],
-		["handy-sin-clave", "handy", null, null],
-		["handy-de-baja", "handy", CLAVE, ahora - 1000],
+	// SEC-SESION: las Handy sin clave y de baja, con el enlace vencido: lo que contestan es lo de antes
+	// (la clave y la baja se miran antes que el enlace).
+	for (const [id, rol, clave, revocado, enlace] of [
+		["main-1", "tpv", CLAVE, null, null],
+		["handy-sin-clave", "handy", null, null, ahora - 1000],
+		["handy-de-baja", "handy", CLAVE, ahora - 1000, ahora - 1000],
+		["handy-vigente", "handy", CLAVE, null, ENLACE_VIGENTE],
+		["handy-vencida", "handy", CLAVE, null, ahora - 1000],
+		["handy-sin-enlace", "handy", CLAVE, null, null],
 	] as const) {
 		await filasDe(
 			real,
-			`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, revoked_at_ms, last_seen_at_ms)
-			 VALUES (?, ?, ?, ?, 'ed25519', ?, 0);`,
+			`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, revoked_at_ms, last_seen_at_ms, enlace_hasta_ms)
+			 VALUES (?, ?, ?, ?, 'ed25519', ?, 0, ?);`,
 			id,
 			TENANT,
 			rol,
 			clave,
 			revocado,
+			enlace,
 		);
 	}
 	for (const [ticket, device, caduca] of [
@@ -60,6 +68,9 @@ async function conCentral<R>(prueba: (central: Central) => Promise<R>): Promise<
 		["t-sin-clave", "handy-sin-clave", ahora + 30_000],
 		["t-de-baja", "handy-de-baja", ahora + 30_000],
 		["t-sin-fila", "nadie", ahora + 30_000],
+		["t-handy-vigente", "handy-vigente", ahora + 30_000],
+		["t-handy-vencida", "handy-vencida", ahora + 30_000],
+		["t-handy-sin-enlace", "handy-sin-enlace", ahora + 30_000],
 	] as const) {
 		await filasDe(
 			real,
@@ -101,6 +112,8 @@ const CABECERAS_DEL_CLIENTE = {
 	"x-role": "tpv",
 	"x-device-pubkey-b64": "Q2xhdmVEZWxDbGllbnRlUXVlTm9EZWJlUGFzYXIwMDA=",
 	"x-ws-canje-ms": "99999999999999",
+	// SEC-SESION: un enlace que no vence nunca.
+	"x-enlace-hasta-ms": "99999999999999",
 };
 
 const ultimaVez = async (central: CentralDePrueba, deviceId: string) =>
@@ -135,6 +148,8 @@ describe("GET /ws en el Worker: un viaje a la base central", () => {
 			const canje = Number(h.get("x-ws-canje-ms"));
 			expect(canje).toBeGreaterThanOrEqual(antes);
 			expect(canje).toBeLessThanOrEqual(Date.now());
+			// SEC-SESION: la Main no tiene enlace, y el que manda el cliente no pasa.
+			expect(h.get("x-enlace-hasta-ms")).toBeNull();
 
 			expect(await ultimaVez(central, "main-1")).toBeGreaterThanOrEqual(antes);
 			expect(await quedanTickets(central, "t-bueno")).toBe(0);
@@ -172,6 +187,45 @@ describe("GET /ws en el Worker: un viaje a la base central", () => {
 			expect(viajes).toEqual(["lote"]);
 			if (deviceId) expect(await ultimaVez(central, deviceId)).toBe(0);
 			// El ticket se gasta igual.
+			expect(await quedanTickets(central, ticket)).toBe(0);
+		});
+	});
+
+	// SEC-SESION: el enlace para trabajar de la Handy, leído de la fila al canjear (sin caché).
+	it("una Handy con el enlace vigente entra, y el TenantHub sabe hasta cuándo (el del cliente no pasa)", async () => {
+		await conCentral(async ({ central, viajes }) => {
+			const { recibidas, TenantHub } = hubQueApunta();
+			const antes = Date.now();
+			const res = await app.request(
+				"/ws?ticket=t-handy-vigente",
+				{ headers: CABECERAS_DEL_CLIENTE },
+				{ ...env, ...central.entorno, TenantHub },
+			);
+			expect(await res.text()).toBe("hub");
+			expect(viajes).toEqual(["lote"]);
+			const h = recibidas[0].headers;
+			expect(h.get("x-role")).toBe("handy");
+			expect(h.get("x-enlace-hasta-ms")).toBe(String(ENLACE_VIGENTE));
+			expect(await ultimaVez(central, "handy-vigente")).toBeGreaterThanOrEqual(antes);
+		});
+	});
+
+	it.each([
+		["t-handy-vencida", "handy-vencida"],
+		["t-handy-sin-enlace", "handy-sin-enlace"],
+	] as const)("%s: 403 enlace_caducado, no llega al TenantHub ni apunta last_seen", async (ticket, deviceId) => {
+		await conCentral(async ({ central, viajes }) => {
+			const { recibidas, TenantHub } = hubQueApunta();
+			const res = await app.request(
+				`/ws?ticket=${ticket}`,
+				{ headers: CABECERAS_DEL_CLIENTE },
+				{ ...env, ...central.entorno, TenantHub },
+			);
+			expect(res.status).toBe(403);
+			expect(await res.json()).toMatchObject({ code: "enlace_caducado", error: "enlace_caducado" });
+			expect(recibidas).toEqual([]);
+			expect(viajes).toEqual(["lote"]);
+			expect(await ultimaVez(central, deviceId)).toBe(0);
 			expect(await quedanTickets(central, ticket)).toBe(0);
 		});
 	});
@@ -262,6 +316,8 @@ describe("el TenantHub se fía de la identidad que le pasa el Worker", () => {
 						"x-device-id": "handy-1",
 						"x-role": "handy",
 						"x-device-pubkey-b64": clave,
+						// SEC-SESION: la Handy entra con su enlace vigente.
+						"x-enlace-hasta-ms": String(Date.now() + 8 * 60 * 60 * 1000),
 					},
 				}),
 			);
@@ -305,6 +361,7 @@ describe("el TenantHub se fía de la identidad que le pasa el Worker", () => {
 							"x-role": "handy",
 							"x-device-pubkey-b64": CLAVE,
 							"x-ws-canje-ms": String(canjeMs),
+							"x-enlace-hasta-ms": String(Date.now() + 8 * 60 * 60 * 1000),
 						},
 					}),
 				);

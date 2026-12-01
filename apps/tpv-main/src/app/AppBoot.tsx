@@ -28,6 +28,7 @@ import { useTicketSettings } from "../shared/stores/useTicketSettings";
 import UpdateBanner from "../shared/ui/UpdateBanner";
 import ActivacionLicencia from "./arranque/ActivacionLicencia";
 import AvisoCaducidad from "./arranque/AvisoCaducidad";
+import AvisoEnlace from "./arranque/AvisoEnlace";
 import AvisoReloj from "./arranque/AvisoReloj";
 import EmparejarHandy from "./arranque/EmparejarHandy";
 import HandyEsperandoMain from "./arranque/HandyEsperandoMain";
@@ -236,6 +237,8 @@ export default function AppBoot({ router }: { router: any }) {
 			{arranque.avisoCaducidad ? <AvisoCaducidad aviso={arranque.avisoCaducidad} /> : null}
 			{/* RELOJ-01: en la Main y en la Handy, también antes del login. */}
 			<AvisoReloj />
+			{/* SEC-SESION: la Handy avisa media hora antes de que se le acabe el enlace de la vinculación. */}
+			<AvisoEnlace />
 			{/* El layout de la Main y el del Handy traen su propia barra de título (Titlebar, con el
 			    toggle claro/oscuro). La del arranque sólo se enseña mientras no hay aplicación. */}
 			{arranque.conBarraDeArranque ? <Titlebar /> : null}

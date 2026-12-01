@@ -161,7 +161,7 @@ describe("el cuerpo firmado son los bytes que se envían", () => {
         const sig = await disp.firmar(await mensajeProof(ts, "GET", target, new Uint8Array()));
         const options = { headers: { "X-Device-Ts": String(ts), "X-Device-Sig": sig } };
         const db = await centralCon("d-query", disp.pubB64);
-        await expect(verifyDeviceProofOrThrow(new Request(`https://api.test${target}`, options), db, { ...CLAIMS_BASE, deviceId: "d-query" }, TOKEN, new Uint8Array())).resolves.toEqual({ rol: "tpv" });
+        await expect(verifyDeviceProofOrThrow(new Request(`https://api.test${target}`, options), db, { ...CLAIMS_BASE, deviceId: "d-query" }, TOKEN, new Uint8Array())).resolves.toEqual({ rol: "tpv", enlaceHastaMs: null });
         await expect(verifyDeviceProofOrThrow(new Request("https://api.test/v1/stats?desde=2025-01-01&hasta=2026-01-31", options), db, { ...CLAIMS_BASE, deviceId: "d-query" }, TOKEN, new Uint8Array())).rejects.toThrow("bad_device_signature");
     });
 

@@ -1,0 +1,21 @@
+{
+  "descripcion": "SEC-SESION (9.8): la salida de la segunda parte que pide quitar «Partido». Con una segunda parte registrada no se puede (conflict en la Main, la guarda del lote en el worker, con la misma frase), y el fichaje que lo llevaba tampoco entra: la Parte 2 sigue abierta y la casilla, marcada.",
+  "comando": "login.punch",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido) VALUES ('user-1', date('now','localtime'), 1);",
+    "INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Hora_Salida, Estado, Cerrado_Automatico) VALUES ('fich-1', 'user-1', date('now','localtime'), 1, datetime('now','localtime','-6 hours'), datetime('now','localtime','-4 hours'), 'CERRADO', 0);",
+    "INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Hora_Salida, Estado, Cerrado_Automatico) VALUES ('fich-2', 'user-1', date('now','localtime'), 2, datetime('now','localtime','-2 hours'), NULL, 'ABIERTO', 0);"
+  ],
+  "entrada": {
+    "rechazo": "conflict",
+    "id_usuario": "user-1",
+    "tipo": "salida",
+    "turno_partido": false
+  },
+  "snapshot": {
+    "Fichajes": "SELECT ID_Fichaje, Parte, Estado, CASE WHEN Hora_Salida IS NULL THEN 1 ELSE 0 END AS Sin_Salida FROM Fichajes",
+    "Fichaje_Dia": "SELECT ID_Usuario, Turno_Partido FROM Fichaje_Dia"
+  }
+}

@@ -77,7 +77,8 @@ async function conNegocio(nombre: string, sembrar: string[], prueba: (n: Negocio
 		hub.isMainReady = () => true;
 		hub.maybePurgeSyncLog = async () => {};
 		const difundidos: any[] = [];
-		hub.broadcastAuthed = (m: any) => difundidos.push(m);
+		// Los cambios que difunde el motor, como los recibe la Main (SEC-SESION: salen por `broadcastChange`).
+		hub.broadcastChange = (cambio: any) => difundidos.push({ type: "change", ...cambio });
 		hub.emitSyncEvent = () => {};
 
 		const env = {

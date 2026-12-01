@@ -1,0 +1,18 @@
+{
+  "descripcion": "SEC-SESION (9.8, replica-y-do-1): marcó «Partido», fichó la salida de la primera parte y no vuelve. No queda fichaje que lleve la casilla, así que va sola (sin `tipo`) y se quita en el día de la jornada; los fichajes no cambian.",
+  "comando": "login.punch",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido) VALUES ('user-1', date('now','localtime'), 1);",
+    "INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Hora_Salida, Estado, Cerrado_Automatico) VALUES ('fich-1', 'user-1', date('now','localtime'), 1, datetime('now','localtime','-5 hours'), datetime('now','localtime','-1 hours'), 'CERRADO', 0);"
+  ],
+  "entrada": {
+    "id_usuario": "user-1",
+    "turno_partido": false
+  },
+  "snapshot": {
+    "Fichajes": "SELECT ID_Usuario, Parte, Estado, CASE WHEN ID_Fichaje IS NOT NULL AND ID_Fichaje <> '' THEN 1 ELSE 0 END AS Tiene_Id, CASE WHEN Hora_Salida IS NULL THEN 1 ELSE 0 END AS Sin_Salida FROM Fichajes",
+    "Fichaje_Dia": "SELECT D.ID_Usuario AS ID_Usuario, D.Turno_Partido AS Turno_Partido, P.ID_Fichaje AS Parte_1_Del_Mismo_Dia FROM Fichaje_Dia D LEFT JOIN Fichajes P ON P.ID_Usuario = D.ID_Usuario AND P.Fecha = D.Fecha AND P.Parte = 1"
+  }
+}

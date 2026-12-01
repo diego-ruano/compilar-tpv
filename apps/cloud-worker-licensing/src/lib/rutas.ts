@@ -12,6 +12,8 @@ import { bodyLimit } from "hono/body-limit";
 
 import { applyViaHub, HubError, type ApplyCommand } from "./hub";
 import { recortar } from "./texto";
+import type { TxStep } from "../durableObjects/tenantHub.types";
+import { guardasDeLaSesion } from "../middleware/sesionPersonal";
 
 /** Lo más largo que manda la app en una búsqueda cabe de sobra en 8 KB. */
 const TOPE_DE_UNA_BUSQUEDA = 8 * 1024;
@@ -68,12 +70,40 @@ export function parseId(raw: string | undefined): string | null {
  */
 const CLAVE_DE_IDEMPOTENCIA = /^[A-Za-z0-9_-]{16,64}$/;
 
+/** El nombre con el que se guarda, en un lote con guardas, el recuento de la escritura suelta. */
+const ESCRITURA_SUELTA = "__escritura";
+
+/**
+ * SEC-SESION · El comando con `guardas` al principio. Una escritura suelta (`tenantDb.exec`) pasa a ser
+ * un lote de un paso que devuelve lo mismo, su recuento; lo replicado es la misma sentencia.
+ */
+function conGuardasDelante(command: ApplyCommand, guardas: TxStep[]): ApplyCommand {
+	if (!guardas.length) return command;
+	if (command.type === "tenantDb.transaction") {
+		return { ...command, payload: { ...command.payload, steps: [...guardas, ...(command.payload?.steps ?? [])] } };
+	}
+	return {
+		type: "tenantDb.transaction",
+		payload: {
+			steps: [
+				...guardas,
+				{ kind: "execute", sql: command.payload?.sql, args: command.payload?.args ?? [], saveAs: ESCRITURA_SUELTA },
+			],
+			resultKey: ESCRITURA_SUELTA,
+		},
+	};
+}
+
 /**
  * Aplica un comando de escritura por el Durable Object del negocio.
  *
  * La `X-Idempotency-Key` es obligatoria y la pone el cliente: es lo que hace que un reintento
  * —una Handy que pierde la respuesta y repite— no cobre dos veces. Sin ella, o con una que no
  * tiene su forma, no se aplica nada ni se llama al Durable Object.
+ *
+ * SEC-SESION (seguridad-7): si la escribe una persona con su sesión personal, el lote empieza por las
+ * guardas de esa sesión y de lo que exige la ruta (`guardasDeLaSesion`), que se comprueban dentro del
+ * lote, no al pasar por la marca de la ruta. Todas las escrituras de la Handy pasan por aquí.
  */
 export async function apply(
 	c: any,
@@ -90,7 +120,7 @@ export async function apply(
 		clientNow: c.req.header("X-Client-Now") || undefined,
 		opId,
 		commandName: built.commandName,
-		command: built.command,
+		command: conGuardasDelante(built.command, guardasDeLaSesion(c)),
 		cloudPayload: built.cloudPayload,
 	});
 }

@@ -215,7 +215,7 @@ mod tests {
             self.recibidos.lock().unwrap().push(body);
             self.respuestas.lock().unwrap().pop_front().expect("respuesta preparada")
         }
-        async fn pair_create(&self) -> AppResult<PairCreateResult> {
+        async fn pair_create(&self, _: i64) -> AppResult<PairCreateResult> {
             panic!("ajeno a esta prueba")
         }
         async fn upload_image(&self, _: &str, _: &str, _: &str, _: Vec<u8>, _: &str) -> AppResult<ResultadoSubidaImagen> {

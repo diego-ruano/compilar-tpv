@@ -22,9 +22,13 @@ import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 import { cuerpoDeErrorConStatus } from "../src/lib/errorHttp";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { enElHub } from "./helpers/hub";
+import { ficharEntrada } from "./helpers/negocioFirmado";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: el enlace del aparato y la sesión personal tampoco son lo que se prueba (están en
+// `sesionPersonal.test.ts`, por la `app` entera): pasa con el enlace vigente.
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** El cliente que verá `tenantQuery` en el caso que esté corriendo. */
 let dbActual: any = null;
@@ -126,11 +130,14 @@ function crearUsuario(sql: any, id: string, hash: string, sinPin = 0) {
 		"Ada",
 		sinPin,
 	);
+	// RI-83 (SEC-SESION): con el PIN bueno, el login entra sólo si ha fichado hoy.
+	ficharEntrada(sql, id);
 }
 
 function limpiar(sql: any, ids: string[]) {
 	for (const id of ids) {
 		sql.exec("DELETE FROM Intentos_Login WHERE ID_Usuario = ?;", id);
+		sql.exec("DELETE FROM Fichajes WHERE ID_Usuario = ?;", id);
 		sql.exec("DELETE FROM Usuarios WHERE ID_Usuario = ?;", id);
 	}
 }

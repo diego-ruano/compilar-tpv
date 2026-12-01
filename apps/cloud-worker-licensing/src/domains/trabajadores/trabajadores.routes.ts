@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import { tenantQuery } from "../../lib/tenantClient";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { actor, conSesion } from "../../middleware/sesionPersonal";
 import { alHub } from "../../lib/enElHub";
 
 import * as cmd from "./trabajadores.commands";
@@ -21,10 +22,11 @@ export const trabajadoresRoutes = new Hono<Ctx>();
 
 trabajadoresRoutes.use("*", tenantAuth, alHub);
 
-trabajadoresRoutes.get("/permisos/:id", async (c) => {
-    const id = parseId(c.req.param("id"));
-    if (id == null) return badRequest(c, "id_usuario_invalido");
-    return c.json(await tenantQuery(c, (db) => q.permisosUsuario(db, id)));
+// PERM-CACHE · SEC-SESION: los permisos de la persona de la sesión personal, para los gates de la
+// Handy. Ya no hay `/permisos/:id`: con un id en el camino se leían los de cualquiera. Antes que `/:id`.
+trabajadoresRoutes.get("/permisos", conSesion(), async (c) => {
+	const { idUsuario } = actor(c);
+	return c.json(await tenantQuery(c, (db) => q.permisosUsuario(db, idUsuario)));
 });
 
 trabajadoresRoutes.get("/roles", async (c) =>

@@ -27,7 +27,7 @@ import type { MiddlewareHandler } from "hono";
 
 import type { Env } from "../../env";
 import { filtroPorIp } from "../../lib/limitador";
-import { cuerpoConIdentificador, topeAnonimo } from "../../lib/validacion";
+import { cuerpoConIdentificador, cuerpoOpcional, topeAnonimo } from "../../lib/validacion";
 import { soloLaMainVigente, tenantAuth, type TenantVars } from "../../middleware/tenant";
 import { getDb } from "../../server/db";
 import { ipDeLaPeticion } from "./pairing.avisos";
@@ -94,10 +94,20 @@ pairingRoutes.post("/cancel", filtroDeLaEspera, cuerpoConIdentificador(S.cancelS
 
 // ---- Main / TPV ----
 
-pairingRoutes.post("/create", ...laMain, async (c) =>
+// SEC-SESION: con las horas del enlace de la Handy que se vincule (`{ horas_enlace }`, de 1 a 720; sin
+// ellas, 8), que la Main saca de su `Horas_Enlace_Handy`. Sin cuerpo, o con `null`, también 8
+// (`cuerpoOpcional`).
+pairingRoutes.post("/create", ...laMain, cuerpoOpcional(S.crearCodigoSchema), async (c) =>
 	responder(
 		c,
-		await crearCodigo(getDb(c.env), c.env, c.get("tenantId")!, c.get("deviceId")!, Date.now()),
+		await crearCodigo(
+			getDb(c.env),
+			c.env,
+			c.get("tenantId")!,
+			c.get("deviceId")!,
+			Date.now(),
+			c.req.valid("json").horas_enlace ?? null,
+		),
 	),
 );
 

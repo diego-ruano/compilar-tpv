@@ -2,10 +2,14 @@
 //
 // Lo que el TenantHub manda por el WebSocket es lo que alguien lee.
 //
-// - Un `change` lleva la operación, su `Seq` y sus sentencias ya resueltas. Es lo que lee la Main
-//   (`replicacion.rs::cambio`: `opId`, `seq`, `statements`) y lo que lee la Handy
-//   (`presencia_handy.rs`: `statements`). El comando, el dispositivo que lo mandó, su payload, su
-//   resultado y una hora viajaban en cada cambio, a cada dispositivo, sin que nadie los leyera.
+// - Un `change` a la Main lleva la operación, su `Seq` y sus sentencias ya resueltas, que es lo que
+//   lee (`replicacion.rs::cambio`: `opId`, `seq`, `statements`). El comando, el dispositivo que lo
+//   mandó, su payload, su resultado y una hora viajaban en cada cambio, a cada dispositivo, sin que
+//   nadie los leyera.
+// - SEC-SESION: a una Handy, sólo el aviso de qué tablas y qué comandas toca (`{type:"change",
+//   aviso}`, `tenantHub.avisos.ts`), que es lo único que sacaba de las sentencias
+//   (`presencia_handy.rs`). Las sentencias llevan los datos del negocio. Lo demás de la Handy y el
+//   socket (el enlace, los `Password_Hash`) está en `socketDeLaHandy.test.ts`.
 // - No hay mensajes de presencia: ningún cliente los leía. Si hay Main se dice con `main_online`,
 //   `main_offline` y `main_status`, que sí.
 // - No hay mensajes de un dispositivo a los demás (`event`), ni el sondeo de la base que iba con
@@ -30,13 +34,22 @@ function escuchar(cliente: WebSocket, servidor: WebSocket): Conexion {
 	return c;
 }
 
-/** Un socket aceptado por el DO con el attachment que deja un saludo correcto. */
+/** SEC-SESION: el enlace de una Handy recién vinculada. */
+const enlaceVigente = () => Date.now() + 8 * 60 * 60 * 1000;
+
+/** Un socket aceptado por el DO con el attachment que deja un saludo correcto (y, la Handy, su enlace). */
 function conectar(hub: any, deviceId: string, role: "tpv" | "handy"): Conexion {
 	const par = new WebSocketPair();
 	hub.state.acceptWebSocket(par[1], [deviceId]);
-	par[1].serializeAttachment({ tenantId: TENANT, deviceId, role, authed: true, autenticadaMs: Date.now(), pubkeyB64: null, challenge: null, recovering: false });
+	par[1].serializeAttachment({ tenantId: TENANT, deviceId, role, authed: true, autenticadaMs: Date.now(), pubkeyB64: null, challenge: null, recovering: false, enlaceHastaMs: enlaceVigente() });
 	return escuchar(par[0], par[1]);
 }
+
+/** El aviso del alta de una zona: lo único que le llega de ella a una Handy. */
+const AVISO_DE_ZONA = {
+	type: "change",
+	aviso: { tablas: ["zonas"], comanda: { ids: [], touchedComanda: false, uncertain: false, touchedCatalog: false } },
+};
 
 /** Un hub con su base de verdad y una base central de verdad, con la licencia y su Main apuntada. */
 async function preparar(hub: any): Promise<any> {
@@ -67,7 +80,7 @@ const altaDeZona = (id: string) => ({
 });
 
 describe("un cambio lleva lo que se lee, y nada más", () => {
-	it("el de una escritura de la Main, a la Handy", async () => {
+	it("el de una escritura de la Main, a la Handy: sólo el aviso", async () => {
 		await enElHub("difusion-de-la-main", async (hub: any) => {
 			const sql = await preparar(hub);
 			const main = conectar(hub, MAIN, "tpv");
@@ -87,22 +100,19 @@ describe("un cambio lleva lo que se lee, y nada más", () => {
 			});
 
 			const cambio = await esperar(handy, (m) => m.type === "change");
-			expect(cambio).toEqual({
-				type: "change",
-				opId: "op-main",
-				seq: 1,
-				statements: [{ sql: "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES (?1, ?2);", args: ["z1", "Zona z1"] }],
-			});
-			// Lo mismo que queda en el log, que es lo que la Main traería por el catch-up.
+			expect(cambio).toEqual(AVISO_DE_ZONA);
+			// Las sentencias se quedan en el log, que es lo que la Main traería por el catch-up.
 			const guardado = sql.exec("SELECT Op_Id, Statements_Json FROM Sync_Changes WHERE Seq = 1;").one();
-			expect(guardado.Op_Id).toBe(cambio.opId);
-			expect(JSON.parse(String(guardado.Statements_Json))).toEqual(cambio.statements);
+			expect(guardado.Op_Id).toBe("op-main");
+			expect(JSON.parse(String(guardado.Statements_Json))).toEqual([
+				{ sql: "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES (?1, ?2);", args: ["z1", "Zona z1"] },
+			]);
 			// Quien la mandó no recibe su eco.
 			expect(main.recibidos.filter((m) => m.type === "change")).toEqual([]);
 		});
 	});
 
-	it("el de una escritura de la Handy, a la Main y a las demás Handy", async () => {
+	it("el de una escritura de la Handy, a la Main con sus sentencias y a las demás Handy sólo el aviso", async () => {
 		await enElHub("difusion-de-la-handy", async (hub: any) => {
 			await preparar(hub);
 			const main = conectar(hub, MAIN, "tpv");
@@ -127,10 +137,11 @@ describe("un cambio lleva lo que se lee, y nada más", () => {
 				statements: [{ sql: "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES (?1, ?2);", args: ["z2", "Zona z2"] }],
 			};
 			expect(await esperar(main, (m) => m.type === "change")).toEqual(esperado);
-			expect(await esperar(otra, (m) => m.type === "change")).toEqual(esperado);
+			expect(await esperar(otra, (m) => m.type === "change")).toEqual(AVISO_DE_ZONA);
 			await unMomento();
 			expect(handy.recibidos.filter((m) => m.type === "change")).toEqual([]);
 			expect(JSON.stringify([...main.recibidos, ...otra.recibidos])).not.toContain("texto que no tiene por qué viajar");
+			expect(JSON.stringify(otra.recibidos)).not.toContain("Zona z2");
 		});
 	});
 
@@ -139,6 +150,8 @@ describe("un cambio lleva lo que se lee, y nada más", () => {
 		await enElHub("difusion-repetida", async (hub: any) => {
 			await preparar(hub);
 			const main = conectar(hub, MAIN, "tpv");
+			// SEC-SESION: la redifusión sigue la misma regla: a otra Handy, sólo el aviso.
+			const otra = conectar(hub, "handy-2", "handy");
 			const params = {
 				tenantId: TENANT,
 				deviceId: "handy-1",
@@ -155,6 +168,8 @@ describe("un cambio lleva lo que se lee, y nada más", () => {
 			const cambios = main.recibidos.filter((m) => m.type === "change");
 			expect(cambios[1]).toEqual(cambios[0]);
 			expect(Object.keys(cambios[0]).sort()).toEqual(["opId", "seq", "statements", "type"]);
+			expect(await esperar(otra, () => otra.recibidos.filter((m) => m.type === "change").length === 2)).toBeTruthy();
+			expect(otra.recibidos.filter((m) => m.type === "change")).toEqual([AVISO_DE_ZONA, AVISO_DE_ZONA]);
 		});
 	});
 });
@@ -168,7 +183,13 @@ describe("no hay mensajes de presencia", () => {
 			// Abrir: el upgrade de verdad. Al que entra, su reto; a los demás, nada.
 			const res = await hub.fetch(
 				new Request("https://hub/ws", {
-					headers: { Upgrade: "websocket", "x-tenant-id": TENANT, "x-device-id": "handy-2", "x-role": "handy" },
+					headers: {
+						Upgrade: "websocket",
+						"x-tenant-id": TENANT,
+						"x-device-id": "handy-2",
+						"x-role": "handy",
+						"x-enlace-hasta-ms": String(enlaceVigente()),
+					},
 				}),
 			);
 			expect(res.status).toBe(101);

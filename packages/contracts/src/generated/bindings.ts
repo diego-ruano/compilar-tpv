@@ -2699,11 +2699,19 @@ export type ProveedoresStatsResponse = {
  *  las mandaba en cada fichaje, y los cuatro sitios que las recibían las descartaban. Un campo que
  *  se envía y nadie lee es peor que no tenerlo: el día que alguien lo cablee, el control horario
  *  pasa a creerse un valor del cuerpo de la petición, que es cualquier cosa.
+ *
+ *  SEC-SESION (9.8): la jornada partida viaja aquí, con el PIN, y no en un comando aparte sin él.
+ *  `turno_partido` cambia la casilla del día en la misma escritura que el fichaje, antes de mirar
+ *  qué parte toca: marcar «Partido» al fichar la segunda entrada entra. Sin `tipo`, sólo cambia la
+ *  casilla (lo que hace falta cuando ya no queda fichaje que la lleve, como desmarcarla tras la
+ *  salida de la primera parte). Quitarla con una segunda parte registrada no se puede.
  */
 export type PunchInput = {
 	id_usuario: string,
 	pin: string,
-	tipo: string,
+	/**  `entrada` o `salida`; sin él, sólo `turno_partido`. */
+	tipo?: string | null,
+	turno_partido?: boolean | null,
 };
 
 export type PunchParte = {
@@ -2740,7 +2748,11 @@ export type PuntualidadInfo = {
 	minutos_retraso: number,
 };
 
-export type RechazoHandy = "dispositivo" | "licencia";
+/**
+ *  Por qué la nube no deja trabajar a esta Handy. `Enlace` (SEC-SESION): han pasado las horas que
+ *  le dio la vinculación; se arregla volviéndola a vincular desde la Main.
+ */
+export type RechazoHandy = "dispositivo" | "licencia" | "enlace";
 
 /**  Una línea de `POST /v1/reservas-web/recogidas`. */
 export type RecogidaReservaWebDto = {
@@ -3143,6 +3155,17 @@ export type SaveImageArgs = {
 	base64_data: string,
 };
 
+/**
+ *  SEC-SESION · El evento `sesion:caducada`: la nube ha dado por terminada la sesión de quien usaba
+ *  la Handy —su sesión personal (`sesion_caducada`) o el enlace del aparato (`enlace_caducado`)— y
+ *  Rust ya la ha cerrado. La pantalla vuelve al login con `mensaje`, sin pedir otro logout.
+ */
+export type SesionCaducadaEvento = {
+	codigo: ErrorCode,
+	/**  Lo que se le dice a quien estaba dentro: el mensaje del código, igual que en el worker. */
+	mensaje: string,
+};
+
 export type SetAsignacionesTareaInput = {
 	id_tarea: string,
 	ids_trabajadores?: string[],
@@ -3160,12 +3183,6 @@ export type SetPrinterArgs = {
 	name: string,
 	/**  Destino al que se asigna (`caja` | `cocina`). Ausente = `caja`. */
 	destino?: string | null,
-};
-
-export type SetTurnoPartidoInput = {
-	id_usuario: string,
-	turno_partido: boolean,
-	fecha?: string | null,
 };
 
 /**

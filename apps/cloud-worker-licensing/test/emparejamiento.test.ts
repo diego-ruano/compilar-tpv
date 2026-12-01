@@ -1295,3 +1295,83 @@ describe("crear códigos (AUD-12)", () => {
 	});
 });
 
+
+// SEC-SESION · El enlace para trabajar: la Handy trabaja las horas que la Main puso en el código
+// (`pair_requests.horas_enlace`) desde que recoge su token, y volver a vincularla lo renueva. Lo escribe
+// la operación de la central (`recogerTokenDeLaHandyConEnlace`); la recogida repetida no lo toca.
+describe("el enlace para trabajar de la Handy (SEC-SESION)", () => {
+	const HORA = 60 * MIN;
+
+	it("crear un código guarda las horas que manda la Main; sin ellas, las 8 de siempre", async () => {
+		await conLaCentral(async (m) => {
+			const con12 = await crearCodigo(m.db, ENV, TENANT, "main-1", T0, 12);
+			const sinHoras = await crearCodigo(m.db, ENV, TENANT, "main-1", T0);
+			expect([con12.status, sinHoras.status]).toEqual([200, 200]);
+			expect(await m.solicitud(String((con12.cuerpo as any).pairCode))).toMatchObject({ horas_enlace: 12 });
+			expect(await m.solicitud(String((sinHoras.cuerpo as any).pairCode))).toMatchObject({ horas_enlace: 8 });
+		});
+	});
+
+	it("las horas del código van de 1 a 720, con la frase de la configuración", async () => {
+		const { crearCodigoSchema } = await import("../src/domains/pairing/pairing.schemas");
+		const { validarConMensaje } = await import("../src/lib/validacion");
+		for (const bueno of [{}, { horas_enlace: null }, { horas_enlace: 1 }, { horas_enlace: 720 }]) {
+			expect((await validarConMensaje(crearCodigoSchema, bueno)).success, JSON.stringify(bueno)).toBe(true);
+		}
+		for (const malo of [0, -8, 721, 7.5, "8"]) {
+			const r = await validarConMensaje(crearCodigoSchema, { horas_enlace: malo });
+			expect(r.success, String(malo)).toBe(false);
+			if (typeof malo === "number") expect((r as any).mensaje).toBe("Las horas del enlace van de 1 a 720.");
+		}
+	});
+
+	it("el alta da a la Handy las horas de su código, desde que recoge el token; sin ellas, 8", async () => {
+		const a = await dispositivo("handy-a", 1);
+		const b = await dispositivo("handy-b", 2);
+		await conLaCentral(async (m) => {
+			await m.filas(`UPDATE pair_requests SET horas_enlace = 12 WHERE pair_code = ?;`, CODIGO);
+			await m.filas(`UPDATE pair_requests SET horas_enlace = NULL WHERE pair_code = ?;`, OTRO_CODIGO);
+
+			const retoA = (await m.reclamar(a, CODIGO, T0)).body.nonceB64;
+			const retoB = (await m.reclamar(b, OTRO_CODIGO, T0, "10.0.0.2")).body.nonceB64;
+			await m.aprobar(CODIGO, a, T0 + MIN);
+			await m.aprobar(OTRO_CODIGO, b, T0 + MIN);
+			expect((await m.recoger(a, CODIGO, retoA, T0 + 2 * MIN)).status).toBe(200);
+			expect((await m.recoger(b, OTRO_CODIGO, retoB, T0 + 3 * MIN)).status).toBe(200);
+
+			expect(await m.dispositivoRegistrado(a)).toMatchObject({ enlace_hasta_ms: T0 + 2 * MIN + 12 * HORA });
+			expect(await m.dispositivoRegistrado(b)).toMatchObject({ enlace_hasta_ms: T0 + 3 * MIN + 8 * HORA });
+		});
+	});
+
+	it("volver a vincular la Handy renueva su enlace, también vencido", async () => {
+		const a = await dispositivo("handy-a", 1);
+		await conLaCentral(async (m) => {
+			await m.filas(
+				`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, enlace_hasta_ms)
+				 VALUES (?, ?, 'handy', ?, 'ed25519', ?);`,
+				a.id,
+				TENANT,
+				a.pub,
+				T0 - HORA,
+			);
+			await m.filas(`UPDATE pair_requests SET horas_enlace = 4 WHERE pair_code = ?;`, CODIGO);
+
+			const { body } = await m.reclamar(a, CODIGO, T0);
+			await m.aprobar(CODIGO, a, T0 + MIN);
+			expect((await m.recoger(a, CODIGO, body.nonceB64, T0 + MIN)).status).toBe(200);
+			expect(await m.dispositivoRegistrado(a)).toMatchObject({ revoked_at_ms: null, enlace_hasta_ms: T0 + MIN + 4 * HORA });
+		});
+	});
+
+	it("la recogida repetida (la respuesta se perdió) no toca el enlace", async () => {
+		const a = await dispositivo("handy-a", 1);
+		await conLaCentral(async (m) => {
+			const { body } = await m.reclamar(a, CODIGO, T0);
+			await m.aprobar(CODIGO, a, T0 + MIN);
+			expect((await m.recoger(a, CODIGO, body.nonceB64, T0 + MIN)).status).toBe(200);
+			expect((await m.recoger(a, CODIGO, body.nonceB64, T0 + 5 * MIN)).status).toBe(200);
+			expect(await m.dispositivoRegistrado(a)).toMatchObject({ enlace_hasta_ms: T0 + MIN + 8 * HORA });
+		});
+	});
+});

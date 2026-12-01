@@ -381,10 +381,17 @@ export function operarConFallo<N extends keyof Operaciones>(
 	) as Promise<RespuestaDeLaCentral<ReturnType<Operaciones[N]>>>;
 }
 
+/** SEC-SESION: el enlace con el que queda una Handy recién vinculada (las 8 horas de siempre). */
+const ENLACE_DE_UN_TURNO_MS = 8 * 60 * 60 * 1000;
+
 /**
  * Un negocio en la central, como lo deja su alta: su fila de `tenants`, una licencia activa y en
  * vigor de la que `main` es la Main, y sus `dispositivos`. Todo en una transacción, por debajo de las
  * guardas del objeto (como `filasDe`).
+ *
+ * SEC-SESION: cada Handy, con el enlace de una recién vinculada (`enlace_hasta_ms` = ahora + 8 h),
+ * salvo que diga otro `enlaceHastaMs` (también `null`, sin enlace, o uno ya pasado). La Main, sin
+ * enlace, como la deja su alta.
  */
 export function negocioEnLaCentral(
 	central: Pick<CentralDePrueba, "stub">,
@@ -394,7 +401,7 @@ export function negocioEnLaCentral(
 		/** Por defecto, `lic-<tenantId>` y `hash-<tenantId>`: únicos en cada central. */
 		licenseId?: string;
 		licenseKeyHash?: string;
-		dispositivos?: { deviceId: string; rol: "tpv" | "handy"; pubkeyB64?: string }[];
+		dispositivos?: { deviceId: string; rol: "tpv" | "handy"; pubkeyB64?: string; enlaceHastaMs?: number | null }[];
 	},
 ): Promise<void> {
 	const { tenantId, main, dispositivos = [] } = negocio;
@@ -416,13 +423,15 @@ export function negocioEnLaCentral(
 				Date.now() + 30 * 24 * 60 * 60 * 1000,
 			);
 			for (const d of dispositivos) {
+				const enlace = d.enlaceHastaMs !== undefined ? d.enlaceHastaMs : d.rol === "handy" ? Date.now() + ENLACE_DE_UN_TURNO_MS : null;
 				sql.exec(
-					`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg)
-					 VALUES (?, ?, ?, ?, 'ed25519');`,
+					`INSERT INTO devices (device_id, tenant_id, role, device_pubkey_b64, pubkey_alg, enlace_hasta_ms)
+					 VALUES (?, ?, ?, ?, 'ed25519', ?);`,
 					d.deviceId,
 					tenantId,
 					d.rol,
 					d.pubkeyB64 ?? null,
+					enlace,
 				);
 			}
 		}),

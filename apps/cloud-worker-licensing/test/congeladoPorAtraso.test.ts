@@ -159,6 +159,8 @@ function socketReal(hub: any, deviceId: string, role: "tpv" | "handy", authed: b
 		pubkeyB64: null,
 		challenge: authed ? null : { nonceB64: "n", expiresAtMs: Date.now() + 60_000 },
 		recovering: false,
+		// SEC-SESION: la Handy, con el enlace de una recién vinculada.
+		enlaceHastaMs: Date.now() + 8 * 60 * 60 * 1000,
 	});
 	const recibidos: any[] = [];
 	cliente.accept();

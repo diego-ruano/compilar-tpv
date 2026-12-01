@@ -9,6 +9,7 @@ import { commands } from "@tpv/client";
 // con una sesión de administrador viva detrás.
 
 import { create } from "zustand";
+import { olvidarUsuariosDelLogin } from "../../features/login/usuariosDelLogin";
 import { queryClient } from "../lib/queryClient";
 
 
@@ -68,8 +69,7 @@ export const useAuth = create<AuthState>((set) => ({
         }),
 
     logout: (motivo) => {
-        limpiarSesionLocal();
-        useAuth.setState({ motivoCierre: motivo ?? null });
+        quitarSesionDeLaPantalla(motivo ?? null);
 
         // El store se limpia SIEMPRE y primero: es lo que devuelve la UI al login, y no puede
         // quedar colgado esperando al IPC. El aviso al backend va detrás y sin `await` —quien
@@ -80,8 +80,32 @@ export const useAuth = create<AuthState>((set) => ({
     },
 }));
 
-/** El cambio de vínculo ya cerró la sesión en Rust. Retira su presentación sin enviar otro logout. */
-export function limpiarSesionLocal(): void {
+/** Quita la sesión de la pantalla y lo que tenga en caché, con el motivo que tenga que decir el login. */
+function quitarSesionDeLaPantalla(motivo: string | null): void {
     queryClient.clear();
-    useAuth.setState({ role: "", idUsuario: null, nombre: null, idTrabajador: null, requiresSetup: false, email: null });
+    useAuth.setState({ role: "", idUsuario: null, nombre: null, idTrabajador: null, requiresSetup: false, email: null, motivoCierre: motivo });
+}
+
+/**
+ * El cambio de vínculo ya cerró la sesión en Rust. Retira su presentación sin enviar otro logout.
+ *
+ * El motivo del último cierre también se va: era del vínculo de antes. SEC-SESION: tras volver a
+ * vincular una Handy a la que le caducó el enlace, el login seguía diciendo que había que vincularla.
+ * Y la lista de quién entra que recordaba el login (`usuariosDelLogin`), que era de ese vínculo o de
+ * esa base: la de otro negocio no se enseña ni un momento. Cerrar sesión (`logout`, `sesionCaducada`)
+ * sí la conserva, para no pintar «Cargando usuarios...» al volver al login.
+ */
+export function limpiarSesionLocal(): void {
+    quitarSesionDeLaPantalla(null);
+    olvidarUsuariosDelLogin();
+}
+
+/**
+ * SEC-SESION · La nube ha dado por terminada la sesión de quien usaba la Handy (evento
+ * `sesion:caducada`: su sesión personal o el enlace del aparato) y Rust ya la ha cerrado. Se retira
+ * la de la pantalla sin otro logout —el que la cerró ya es Rust— y el login dice por qué (`motivo`,
+ * el mensaje del código, el mismo que da el worker).
+ */
+export function sesionCaducada(motivo: string): void {
+    quitarSesionDeLaPantalla(motivo);
 }

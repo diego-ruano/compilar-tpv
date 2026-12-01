@@ -64,6 +64,8 @@ it("lo que el panel dice que se pulse en el Handy existe en el Handy", async () 
         "../../src/app/arranque/EmparejarHandy.tsx",
         "../../src/app/arranque/SelectorModo.tsx",
         "../../src/app/AppBoot.tsx",
+        // SEC-SESION: «Vincular de nuevo», cuando a la Handy se le ha acabado la vinculación.
+        "../../src/app/arranque/HandyEsperandoMain.tsx",
         "../../src/app/pages/Configuracion.tsx",
         "../../src/features/configuracion/sections/Dispositivo.tsx",
     ]
@@ -71,7 +73,7 @@ it("lo que el panel dice que se pulse en el Handy existe en el Handy", async () 
         .join("\n");
     const nombrados = [...texto.matchAll(/«([^»]+)»/g)].map((m) => m[1]!);
     expect(nombrados).toEqual(
-        expect.arrayContaining(["Conecta este Handy", "Vincular dispositivo", "Dispositivo", "Desvincular este dispositivo"]),
+        expect.arrayContaining(["Conecta este Handy", "Vincular dispositivo", "Dispositivo", "Desvincular este dispositivo", "Vincular de nuevo"]),
     );
     for (const nombre of nombrados) expect(handy, nombre).toContain(nombre);
 });

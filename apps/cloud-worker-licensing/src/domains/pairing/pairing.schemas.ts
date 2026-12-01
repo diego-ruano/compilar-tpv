@@ -20,6 +20,7 @@
 import * as z from "zod";
 
 import { textoObligatorio } from "../../lib/validacion";
+import { zHorasEnlace } from "../configuracion/configuracion.schemas";
 import { sanitizeB64 } from "./pairing.firma";
 import { b64ToBytes } from "../../server/utils/base64";
 import { TOPE_CLAVE_B64, TOPE_FIRMA_B64 } from "../../server/utils/ed25519";
@@ -102,6 +103,17 @@ export const cancelSchema = z.object({
 	pairCode: textoObligatorio("missing_pairCode"),
 	deviceId: identificadorDelDispositivo,
 	...pruebaDelReclamante,
+});
+
+/**
+ * SEC-SESION · Lo que manda la Main al crear un código: las horas del enlace para trabajar de la Handy
+ * que se vincule con él (su ajuste `Horas_Enlace_Handy`), de 1 a 720 y con la misma frase que la
+ * configuración si no. Sin ellas, o `null`, las 8 de siempre; sin cuerpo, o con el cuerpo `null`, también
+ * (`cuerpoOpcional`). Se rechaza con su frase (VALID-02), no con un identificador: lo lee el
+ * administrador en la Main, no la Handy que se vincula.
+ */
+export const crearCodigoSchema = z.object({
+	horas_enlace: zHorasEnlace.nullish(),
 });
 
 /** Aprobar y rechazar sólo necesitan el código; quién lo pide sale del token, nunca del cuerpo. */

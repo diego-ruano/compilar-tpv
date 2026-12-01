@@ -118,6 +118,16 @@ async function conBase<R>(nombre: string, prueba: (sql: any) => Promise<R>): Pro
 			aprovisionar: async () => {
 				throw new Error("estas rutas no dan de alta la base");
 			},
+			// SEC-SESION: la Main no tiene sesión personal.
+			abrirSesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
+			sesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
+			cerrarSesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
 		};
 		vi.useFakeTimers({ toFake: ["Date"] });
 		try {

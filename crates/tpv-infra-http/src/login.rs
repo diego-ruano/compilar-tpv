@@ -6,13 +6,46 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::{json, Value as JsonValue};
+use serde::Deserialize;
+use serde_json::json;
 
 use tpv_application::error::AppResult;
-use tpv_application::ports::login::LoginRepository;
+use tpv_application::ports::login::{LoginConcedido, LoginRepository, TokenSesionPersonal};
 use tpv_contracts::login::{LoginOk, PunchStatus, SetupPendiente, UserListItem};
 
 use crate::CloudClient;
+
+/// SEC-SESION · La respuesta de `POST /v1/login/login`: los datos de la sesión (`LoginOk`, que ve la
+/// pantalla) y, aparte, la sesión personal que la nube acaba de abrir. Es una estructura propia, y
+/// no un campo de `LoginOk`, porque el token no puede llegar a un DTO que cruza a la webview.
+///
+/// Sin `Debug`: lleva el token.
+#[derive(Deserialize)]
+struct RespuestaLogin {
+    #[serde(flatten)]
+    ok: LoginOk,
+    #[serde(default)]
+    sesion_personal: Option<SesionPersonalDeLaNube>,
+}
+
+#[derive(Deserialize)]
+struct SesionPersonalDeLaNube {
+    token: String,
+}
+
+impl RespuestaLogin {
+    fn concedido(self) -> LoginConcedido {
+        LoginConcedido {
+            ok: self.ok,
+            // Un token vacío no es una sesión: sin él, la nube contestará `sesion_caducada`.
+            sesion_personal: self
+                .sesion_personal
+                .map(|s| s.token)
+                .filter(|t| !t.is_empty())
+                .map(TokenSesionPersonal::new),
+        }
+    }
+}
 
 pub struct HttpLoginRepository {
     client: Arc<CloudClient>,
@@ -49,10 +82,18 @@ impl LoginRepository for HttpLoginRepository {
             .await
     }
 
-    async fn login(&self, id_usuario: &str, pin: &str) -> AppResult<LoginOk> {
-        self.client
+    /// SEC-SESION: la nube abre aquí la sesión personal y la devuelve con el login. No se guarda en
+    /// el cliente: la pone el comando con la sesión, y sólo si el login termina bien (RI-83).
+    async fn login(&self, id_usuario: &str, pin: &str) -> AppResult<LoginConcedido> {
+        let respuesta: RespuestaLogin = self
+            .client
             .post_json("/v1/login/login", &json!({ "id_usuario": id_usuario, "pin": pin }))
-            .await
+            .await?;
+        Ok(respuesta.concedido())
+    }
+
+    async fn cerrar_sesion_personal(&self, token: &TokenSesionPersonal) -> AppResult<()> {
+        self.client.cerrar_sesion_personal(token).await
     }
 
     // REV-06: `complete_initial_setup` NO se implementa aquí, y su ausencia es la corrección.
@@ -64,34 +105,36 @@ impl LoginRepository for HttpLoginRepository {
     // llega a este flujo, porque una Main con el setup pendiente no pasa de su propia pantalla de
     // setup y por tanto no puede vincular ninguna Handy. Hereda el rechazo del puerto.
 
-    async fn punch(&self, id_usuario: &str, pin: &str, tipo: &str) -> AppResult<PunchStatus> {
-        // Sin fecha ni hora: las pone el worker con el reloj de este equipo (`X-Client-Now`, que el
-        // transporte pone en todas las peticiones). Viajaron aquí y nadie las leía.
-        let body = json!({
-            "id_usuario": id_usuario,
-            "pin": pin,
-            "tipo": tipo,
-        });
-        self.client.post_json("/v1/login/punch", &body).await
-    }
-
-    async fn set_turno_partido(
+    /// SEC-SESION (9.8): el turno partido va en el mismo `POST /v1/login/punch`, con el PIN; sin
+    /// `tipo`, sólo cambia la casilla. Ya no hay `/v1/login/turno-partido`.
+    async fn punch(
         &self,
         id_usuario: &str,
-        fecha: Option<String>,
-        turno_partido: bool,
-    ) -> AppResult<()> {
-        let body = json!({
-            "id_usuario": id_usuario,
-            "turno_partido": turno_partido,
-            "fecha": fecha,
-        });
-        let _: JsonValue = self
-            .client
-            .post_json("/v1/login/turno-partido", &body)
-            .await?;
-        Ok(())
+        pin: &str,
+        tipo: Option<&str>,
+        turno_partido: Option<bool>,
+    ) -> AppResult<PunchStatus> {
+        self.client
+            .post_json("/v1/login/punch", &cuerpo_del_fichaje(id_usuario, pin, tipo, turno_partido))
+            .await
     }
+}
+
+/// El cuerpo de `POST /v1/login/punch`. Sin fecha ni hora: las pone el worker con el reloj de este
+/// equipo (`X-Client-Now`, que el transporte pone en todas las peticiones). Viajaron aquí y nadie
+/// las leía.
+fn cuerpo_del_fichaje(
+    id_usuario: &str,
+    pin: &str,
+    tipo: Option<&str>,
+    turno_partido: Option<bool>,
+) -> serde_json::Value {
+    json!({
+        "id_usuario": id_usuario,
+        "pin": pin,
+        "tipo": tipo,
+        "turno_partido": turno_partido,
+    })
 }
 
 #[cfg(test)]
@@ -105,7 +148,7 @@ mod tests {
     async fn la_handy_no_completa_el_setup_inicial() {
         // La base apunta a un host que no existe: si esto saliera a la red, el error sería de red y
         // no el del puerto. Que falle sin moverse es justamente lo que se comprueba.
-        let cliente = CloudClient::new("http://127.0.0.1:1", std::env::temp_dir()).unwrap();
+        let cliente = CloudClient::new("http://127.0.0.1:1", std::env::temp_dir(), Default::default()).unwrap();
         let repo = HttpLoginRepository::new(Arc::new(cliente));
 
         let e = repo
@@ -115,5 +158,43 @@ mod tests {
 
         let texto = format!("{e:?}");
         assert!(texto.contains("TPV principal"), "mensaje inesperado: {texto}");
+    }
+
+    /// SEC-SESION: el token de la sesión personal se lee aparte de `LoginOk`, que es lo que cruza a
+    /// la webview; sin él (un worker que no lo manda), el login entra sin sesión personal.
+    #[test]
+    fn la_sesion_personal_se_lee_aparte_de_lo_que_ve_la_pantalla() {
+        let ok = r#""id_usuario":"u1","id_trabajador":null,"nombre":"Ana","apellido":null,"rol":"Camarero","email":"","requiere_setup":0,"enlace_hasta_ms":1764590400000"#;
+
+        let r: RespuestaLogin = serde_json::from_str(&format!(r#"{{{ok},"sesion_personal":{{"token":"abc"}}}}"#)).unwrap();
+        let concedido = r.concedido();
+        assert_eq!(concedido.ok.id_usuario, "u1");
+        assert_eq!(concedido.ok.enlace_hasta_ms, Some(1_764_590_400_000));
+        assert_eq!(concedido.sesion_personal, Some(TokenSesionPersonal::new("abc")));
+        let a_la_pantalla = serde_json::to_string(&concedido.ok).unwrap();
+        assert!(!a_la_pantalla.contains("abc") && !a_la_pantalla.contains("sesion_personal"), "{a_la_pantalla}");
+
+        let r: RespuestaLogin = serde_json::from_str(&format!("{{{ok}}}")).unwrap();
+        assert_eq!(r.concedido().sesion_personal, None);
+        let r: RespuestaLogin = serde_json::from_str(&format!(r#"{{{ok},"sesion_personal":{{"token":""}}}}"#)).unwrap();
+        assert_eq!(r.concedido().sesion_personal, None, "un token vacío no es una sesión");
+    }
+
+    /// SEC-SESION (9.8): el turno partido va en el cuerpo del fichaje, con el PIN; sin fichaje, el
+    /// `tipo` va vacío y la nube sólo cambia la casilla.
+    #[test]
+    fn el_turno_partido_viaja_en_el_fichaje() {
+        assert_eq!(
+            cuerpo_del_fichaje("u1", "1234", Some("entrada"), Some(true)),
+            json!({ "id_usuario": "u1", "pin": "1234", "tipo": "entrada", "turno_partido": true })
+        );
+        assert_eq!(
+            cuerpo_del_fichaje("u1", "1234", None, Some(false)),
+            json!({ "id_usuario": "u1", "pin": "1234", "tipo": null, "turno_partido": false })
+        );
+        assert_eq!(
+            cuerpo_del_fichaje("u1", "", Some("salida"), None),
+            json!({ "id_usuario": "u1", "pin": "", "tipo": "salida", "turno_partido": null })
+        );
     }
 }

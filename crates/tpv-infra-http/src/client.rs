@@ -17,10 +17,18 @@
 //! sus escrituras. Renovarlo sólo en el ticket del WebSocket no bastaba, porque ese ticket se pide
 //! al reconectar: un equipo que cruza la caducidad con el socket abierto se quedaba con la pantalla
 //! conectada y todo lo demás fallando en silencio.
+//!
+//! SEC-SESION — además del aparato, cada petición lleva la **sesión personal** de quien usa la Handy
+//! (`X-Sesion-Personal`, ver `sesion_personal.rs`), y la nube decide con ella quién es y qué puede.
+//! Sólo este transporte la lleva: el emparejamiento, el ticket del socket, la telemetría, los
+//! interruptores y las imágenes van por `PairingAdapter`, que no la conoce. Cuando la nube contesta
+//! `sesion_caducada` o `enlace_caducado` (por su código), se avisa al shell (`al_rechazar_la_sesion`).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method, RequestBuilder};
@@ -30,9 +38,52 @@ use uuid::Uuid;
 
 use tpv_application::error::{AppError, AppResult};
 use tpv_application::ports::licensing::PairingService;
+use tpv_application::ports::login::TokenSesionPersonal;
+use tpv_contracts::errors::ErrorCode;
 use tpv_contracts::licensing::ApiSignedHeaders;
 use tpv_domain::fechas::hora_con_desfase;
 use tpv_infra_licensing::{reloj, PairingAdapter};
+
+use crate::sesion_personal::{CredencialCompartida, SesionDeLaPeticion};
+
+/// SEC-SESION · La cabecera con el token de la sesión personal. No entra en la firma del aparato:
+/// la nube sólo la acepta con la firma del aparato al que se la dio.
+const CABECERA_SESION_PERSONAL: &str = "x-sesion-personal";
+
+/// SEC-SESION · La nube ha rechazado la sesión personal o el enlace de este equipo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RechazoDeSesion {
+    /// `SesionCaducada` o `EnlaceCaducado`.
+    pub codigo: ErrorCode,
+    /// La generación de la credencial con la que salió la petición rechazada (`None`: salió sin
+    /// sesión personal). Quien la cierre lo hace sólo si la puesta sigue siendo ésa.
+    pub generacion: Option<u64>,
+    /// El vínculo del equipo con el que salió (el que diga [`VinculoActual`] al empezar la petición;
+    /// `None`: no se sabe). Un `enlace_caducado` sólo rechaza la presencia de ESE vínculo: si entretanto
+    /// lo han vuelto a vincular, lo que llega tarde del anterior no toca el nuevo.
+    pub vinculo: Option<u64>,
+}
+
+/// SEC-SESION · Qué vínculo tiene el equipo ahora (en el shell, la generación de la presencia de la
+/// Handy, que cambia al vincularla de nuevo o desvincularla). Cada petición lo apunta al salir.
+pub type VinculoActual = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+/// SEC-SESION · Quién se entera de un [`RechazoDeSesion`]: el shell, que cierra la sesión y avisa a
+/// la pantalla. Se espera a que termine antes de devolver el error, para que el comando siguiente
+/// ya no pase el gate con una sesión que la nube ha dado por cerrada.
+pub type AvisoDeRechazo =
+    Arc<dyn Fn(RechazoDeSesion) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// SEC-SESION · ¿Rechaza la nube la sesión personal o el enlace? Por el código, nunca por el texto.
+fn rechazo_de_sesion(status: u16, texto: &str) -> Option<ErrorCode> {
+    if (200..300).contains(&status) {
+        return None;
+    }
+    match AppError::from_api_body(status, texto).code() {
+        codigo @ (ErrorCode::SesionCaducada | ErrorCode::EnlaceCaducado) => Some(codigo),
+        _ => None,
+    }
+}
 
 /// Host del worker unificado `tpv-api`. La constante vive en `tpv-infra-licensing` (la crate
 /// que también firma las peticiones); aquí solo se reexporta para no duplicar el literal.
@@ -93,9 +144,14 @@ impl EscriturasInciertas {
     }
 }
 
-/// Lo que identifica una escritura para `EscriturasInciertas`: método, ruta y cuerpo, sin los
-/// campos `volatiles` del primer nivel.
-fn huella(method: &Method, path: &str, cuerpo: &[u8], volatiles: &[&str]) -> String {
+/// Lo que identifica una escritura para `EscriturasInciertas`: quién la manda, método, ruta y
+/// cuerpo, sin los campos `volatiles` del primer nivel.
+///
+/// SEC-SESION: quién es el `id_usuario` de la sesión personal con la que sale (o «sin sesión»). El
+/// cuerpo ya no lleva a la persona —la pone la nube desde la sesión—, así que sin esto la misma
+/// petición de otra persona, dentro de la ventana de una incierta, reutilizaría su clave y sus
+/// bytes, y el Durable Object le devolvería el resultado de la anterior sin aplicar la suya.
+fn huella(method: &Method, path: &str, cuerpo: &[u8], volatiles: &[&str], usuario: Option<&str>) -> String {
     let cuerpo = match serde_json::from_slice::<serde_json::Value>(cuerpo) {
         Ok(serde_json::Value::Object(mut o)) if !volatiles.is_empty() => {
             for campo in volatiles {
@@ -105,7 +161,8 @@ fn huella(method: &Method, path: &str, cuerpo: &[u8], volatiles: &[&str]) -> Str
         }
         _ => String::from_utf8_lossy(cuerpo).into_owned(),
     };
-    format!("{} {path} {cuerpo}", method.as_str())
+    let quien = usuario.unwrap_or("sin sesión");
+    format!("{quien} {} {path} {cuerpo}", method.as_str())
 }
 
 /// Transporte HTTP firmado contra `tpv-api`.
@@ -116,13 +173,53 @@ pub struct CloudClient {
     /// Modo con el que se firman las peticiones ("handy" en dispositivos secundarios).
     mode: String,
     inciertas: EscriturasInciertas,
+    /// SEC-SESION · La sesión personal de quien usa el equipo: la misma que la del `AppState`.
+    credencial: CredencialCompartida,
+    /// SEC-SESION · A quién avisar cuando la nube rechaza la sesión o el enlace.
+    aviso: RwLock<Option<AvisoDeRechazo>>,
+    /// SEC-SESION · De dónde sale el vínculo con el que sale cada petición.
+    vinculo: RwLock<Option<VinculoActual>>,
+    /// Los tests mandan peticiones de verdad a un servidor local, sin la identidad del equipo.
+    #[cfg(test)]
+    firma_ficticia: bool,
 }
 
 impl CloudClient {
     /// Construye el cliente. `app_data_dir` es la carpeta de datos del dispositivo (necesaria
     /// para que `PairingAdapter` localice la clave/identidad). No hace red.
-    pub fn new(base_url: impl Into<String>, app_data_dir: PathBuf) -> AppResult<Self> {
-        Self::con_http(base_url, app_data_dir, Self::http())
+    ///
+    /// SEC-SESION: `credencial` es la de la sesión personal, la misma que tiene el `AppState`: se
+    /// crea una vez al arrancar y se le pasa a cada cliente que se construya.
+    pub fn new(
+        base_url: impl Into<String>,
+        app_data_dir: PathBuf,
+        credencial: CredencialCompartida,
+    ) -> AppResult<Self> {
+        Self::con_http(base_url, app_data_dir, Self::http(), credencial)
+    }
+
+    /// SEC-SESION · Quién se entera cuando la nube rechaza la sesión personal o el enlace (como
+    /// `Db::set_outbox_notifier`). Sin nadie, el cliente sólo quita la credencial con la que salió
+    /// la petición, si sigue puesta.
+    pub fn al_rechazar_la_sesion(&self, aviso: AvisoDeRechazo) {
+        *self.aviso.write().unwrap_or_else(|e| e.into_inner()) = Some(aviso);
+    }
+
+    /// SEC-SESION · De dónde sale el vínculo del equipo, que cada petición apunta al salir y que viaja
+    /// en su [`RechazoDeSesion`]. Sin nadie, `None`.
+    pub fn con_el_vinculo(&self, vinculo: VinculoActual) {
+        *self.vinculo.write().unwrap_or_else(|e| e.into_inner()) = Some(vinculo);
+    }
+
+    /// Con qué sale una petición: la foto de la sesión personal puesta y el vínculo de ahora.
+    fn para_una_peticion(&self) -> SesionDeLaPeticion {
+        let vinculo = self.vinculo.read().unwrap_or_else(|e| e.into_inner()).clone();
+        SesionDeLaPeticion { vinculo: vinculo.and_then(|v| v()), ..self.credencial.para_una_peticion() }
+    }
+
+    /// SEC-SESION · De quién es la sesión personal puesta, si la hay.
+    pub fn id_usuario_de_la_sesion(&self) -> Option<String> {
+        self.credencial.id_usuario()
     }
 
     /// El cliente de reqwest de producción, todavía sin construir: sus cabeceras y su tiempo
@@ -137,6 +234,7 @@ impl CloudClient {
         base_url: impl Into<String>,
         app_data_dir: PathBuf,
         http: reqwest::ClientBuilder,
+        credencial: CredencialCompartida,
     ) -> AppResult<Self> {
         let http = http
             .build()
@@ -148,6 +246,11 @@ impl CloudClient {
             pairing: PairingAdapter::new(app_data_dir),
             mode: "handy".to_string(),
             inciertas: EscriturasInciertas::default(),
+            credencial,
+            aviso: RwLock::new(None),
+            vinculo: RwLock::new(None),
+            #[cfg(test)]
+            firma_ficticia: false,
         })
     }
 
@@ -191,6 +294,10 @@ impl CloudClient {
     ///
     /// `cuerpo` son los bytes que se envían (vacío en GET/DELETE): entran en la firma y se adjuntan
     /// **esos mismos** con `.body(...)`, nunca volviendo a serializar con `.json(...)` (FABLE-E).
+    ///
+    /// SEC-SESION — `sesion_personal` es el token de la sesión personal con el que sale (la foto que
+    /// se hizo al empezar la petición, o el que el logout manda cerrar); sin él, no hay cabecera.
+    #[allow(clippy::too_many_arguments)]
     fn preparar(
         &self,
         method: Method,
@@ -198,6 +305,7 @@ impl CloudClient {
         query: &[(&str, String)],
         cuerpo: &[u8],
         idempotencia: Option<&str>,
+        sesion_personal: Option<&str>,
         firmar: impl FnOnce(&str, &str, &[u8]) -> AppResult<ApiSignedHeaders>,
     ) -> AppResult<RequestBuilder> {
         // AUD-28: un texto fijo, como el resto de los mensajes de esta crate, y no el del error.
@@ -224,6 +332,9 @@ impl CloudClient {
 
         if let Some(clave) = idempotencia {
             rb = rb.header("x-idempotency-key", clave);
+        }
+        if let Some(token) = sesion_personal {
+            rb = rb.header(CABECERA_SESION_PERSONAL, token);
         }
         if !cuerpo.is_empty() {
             rb = rb
@@ -356,19 +467,24 @@ impl CloudClient {
         cuerpo: Vec<u8>,
         volatiles: &[&str],
     ) -> AppResult<(T, Vec<u8>)> {
-        let huella = huella(&method, path, &cuerpo, volatiles);
+        // SEC-SESION: una foto de la sesión personal, la misma para la huella y para la cabecera.
+        let sesion = self.para_una_peticion();
+        let huella = huella(&method, path, &cuerpo, volatiles, sesion.id_usuario.as_deref());
         let (clave, cuerpo) = match self.inciertas.retomar(&huella, Instant::now()) {
             Some(previa) => (previa.clave, previa.cuerpo),
             None => (Uuid::now_v7().to_string(), cuerpo),
         };
 
         let res = self
-            .con_reintentos(method, path, &cuerpo, Some(&clave), &[])
+            .con_reintentos(method, path, &cuerpo, Some(&clave), &[], &sesion)
             .await;
 
+        // SEC-SESION (RI-64): un rechazo de la sesión o del enlace lo da la nube antes de aplicar
+        // nada, igual que un 5xx no dice si se aplicó: la incierta se conserva con su clave y sus
+        // bytes. Si no, quien vuelve a entrar y repite saldría con una clave nueva y la duplicaría.
         let incierto = match &res {
             Err(_) => true,
-            Ok((status, _)) => *status >= 500,
+            Ok((status, text)) => *status >= 500 || rechazo_de_sesion(*status, text).is_some(),
         };
         self.inciertas.anotar(
             huella,
@@ -380,6 +496,7 @@ impl CloudClient {
         );
 
         let (status, text) = res?;
+        self.si_rechaza_la_sesion(status, &text, &sesion).await;
         Ok((interpretar(status, &text)?, cuerpo))
     }
 
@@ -391,10 +508,46 @@ impl CloudClient {
         idempotencia: Option<&str>,
         query: &[(&str, String)],
     ) -> AppResult<T> {
+        let sesion = self.para_una_peticion();
         let (status, text) = self
-            .con_reintentos(method, path, cuerpo, idempotencia, query)
+            .con_reintentos(method, path, cuerpo, idempotencia, query, &sesion)
             .await?;
+        self.si_rechaza_la_sesion(status, &text, &sesion).await;
         interpretar(status, &text)
+    }
+
+    /// SEC-SESION · Cierra en la nube la sesión personal de **ese** token (`POST /v1/login/logout`).
+    ///
+    /// No es la que haya puesta cuando la petición salga: el logout la quita en el acto y la manda
+    /// aquí, y si otra persona entra entretanto, la suya no se toca. Tampoco pasa por el aviso de
+    /// rechazo: lo que conteste la nube de un token que ya no está puesto no dice nada de la sesión
+    /// de ahora. La nube contesta 200 aunque ya no exista (idempotente).
+    pub async fn cerrar_sesion_personal(&self, token: &TokenSesionPersonal) -> AppResult<()> {
+        let sesion = SesionDeLaPeticion { token: Some(token.secreto().to_string()), ..Default::default() };
+        let clave = Uuid::now_v7().to_string();
+        let (status, text) = self
+            .con_reintentos(Method::POST, "/v1/login/logout", b"{}", Some(&clave), &[], &sesion)
+            .await?;
+        interpretar::<serde_json::Value>(status, &text).map(|_| ())
+    }
+
+    /// SEC-SESION · Si la nube ha rechazado la sesión personal o el enlace, se avisa (por su
+    /// código). `enlace_caducado` siempre, con credencial o sin ella: cierra la sesión y lleva la
+    /// pantalla a «Vincular de nuevo». `sesion_caducada`, sólo si la petición salió con una sesión
+    /// personal: sin ella, es sólo el error de esa petición.
+    async fn si_rechaza_la_sesion(&self, status: u16, texto: &str, sesion: &SesionDeLaPeticion) {
+        let Some(codigo) = rechazo_de_sesion(status, texto) else { return };
+        if codigo == ErrorCode::SesionCaducada && sesion.generacion.is_none() {
+            return;
+        }
+        let rechazo = RechazoDeSesion { codigo, generacion: sesion.generacion, vinculo: sesion.vinculo };
+        let aviso = self.aviso.read().unwrap_or_else(|e| e.into_inner()).clone();
+        match aviso {
+            Some(avisar) => avisar(rechazo).await,
+            None => {
+                self.credencial.quitar_si_es(rechazo.generacion);
+            }
+        }
     }
 
     /// Manda la petición y, si la nube contesta 401 porque nuestro token ha caducado, la repite
@@ -408,6 +561,8 @@ impl CloudClient {
     /// - **Un 401 por token caducado lo pone la autenticación del worker**, antes de que ningún
     ///   handler toque nada: no hay nada aplicado que repetir. Por eso la condición es la fecha del
     ///   token y no «ha dado 401» — ver `device::token_caducado`.
+    ///
+    /// SEC-SESION: los dos intentos llevan la misma sesión personal, la de la foto de `sesion`.
     async fn con_reintentos(
         &self,
         method: Method,
@@ -415,9 +570,11 @@ impl CloudClient {
         cuerpo: &[u8],
         idempotencia: Option<&str>,
         query: &[(&str, String)],
+        sesion: &SesionDeLaPeticion,
     ) -> AppResult<(u16, String)> {
+        let personal = sesion.token.as_deref();
         let (status, text) = self
-            .una_vez(method.clone(), path, cuerpo, idempotencia, query)
+            .una_vez(method.clone(), path, cuerpo, idempotencia, query, personal)
             .await?;
 
         // PROD-04: rechazada por la hora de la firma. El rechazo ya ha traído la hora de la nube
@@ -425,7 +582,7 @@ impl CloudClient {
         // una escritura por lo mismo que el reintento de abajo: la hora se comprueba en la
         // autenticación, antes de tocar nada, y la clave de idempotencia es la misma.
         let (status, text) = if reloj::es_rechazo_por_reloj(status, &text) {
-            self.una_vez(method.clone(), path, cuerpo, idempotencia, query)
+            self.una_vez(method.clone(), path, cuerpo, idempotencia, query, personal)
                 .await?
         } else {
             (status, text)
@@ -434,7 +591,7 @@ impl CloudClient {
         let (status, text) = if status == 401
             && self.pairing.renovar_si_el_token_ha_caducado().await
         {
-            self.una_vez(method, path, cuerpo, idempotencia, query)
+            self.una_vez(method, path, cuerpo, idempotencia, query, personal)
                 .await?
         } else {
             (status, text)
@@ -453,13 +610,26 @@ impl CloudClient {
         cuerpo: &[u8],
         idempotencia: Option<&str>,
         query: &[(&str, String)],
+        sesion_personal: Option<&str>,
     ) -> AppResult<(u16, String)> {
-        let rb = self.preparar(method, path, query, cuerpo, idempotencia, |metodo, destino, cuerpo| {
-            self.pairing
-                .tpv_server_signed_headers(&self.mode, metodo, destino, cuerpo)
+        let rb = self.preparar(method, path, query, cuerpo, idempotencia, sesion_personal, |metodo, destino, cuerpo| {
+            self.firmar(metodo, destino, cuerpo)
         })?;
 
         mandar(rb).await
+    }
+
+    /// Las cabeceras device-proof de la petición, con la identidad del equipo.
+    fn firmar(&self, metodo: &str, destino: &str, cuerpo: &[u8]) -> AppResult<ApiSignedHeaders> {
+        #[cfg(test)]
+        if self.firma_ficticia {
+            return Ok(ApiSignedHeaders {
+                authorization: "Bearer ficticio".into(),
+                x_device_ts: "1".into(),
+                x_device_sig: "ficticia".into(),
+            });
+        }
+        self.pairing.tpv_server_signed_headers(&self.mode, metodo, destino, cuerpo)
     }
 }
 
@@ -468,8 +638,18 @@ impl CloudClient {
     /// El cliente de producción, con su tiempo máximo, pero sin el proxy del sistema: con
     /// `HTTP_PROXY` o `ALL_PROXY` puestos en la máquina, lo que va a 127.0.0.1 saldría hacia el
     /// proxy y los tests de red fallarían, o pasarían, por otro motivo.
+    ///
+    /// Firma con una firma ficticia, no con la identidad del equipo: lo que manda va a un servidor
+    /// local del test.
     fn de_pruebas(base_url: impl Into<String>) -> Self {
-        Self::con_http(base_url, std::env::temp_dir(), Self::http().no_proxy()).unwrap()
+        Self::de_pruebas_con(base_url, CredencialCompartida::default())
+    }
+
+    /// Lo mismo, con la credencial de la sesión personal que se le dé (SEC-SESION).
+    fn de_pruebas_con(base_url: impl Into<String>, credencial: CredencialCompartida) -> Self {
+        let mut c = Self::con_http(base_url, std::env::temp_dir(), Self::http().no_proxy(), credencial).unwrap();
+        c.firma_ficticia = true;
+        c
     }
 }
 
@@ -612,7 +792,7 @@ mod tests_firma_del_destino {
         let client = CloudClient::de_pruebas(base);
         let mut firmado = None;
         let rb = client
-            .preparar(method, path, query, cuerpo, None, |metodo, destino, cuerpo| {
+            .preparar(method, path, query, cuerpo, None, None, |metodo, destino, cuerpo| {
                 firmado = Some(Piezas {
                     metodo: metodo.to_string(),
                     destino: destino.to_string(),
@@ -732,7 +912,7 @@ mod tests_lectura_por_post {
         let client = CloudClient::de_pruebas(base);
         let bytes = serde_json::to_vec(cuerpo).unwrap();
         let rb = client
-            .preparar(Method::POST, path, &[], &bytes, None, |_, _, _| {
+            .preparar(Method::POST, path, &[], &bytes, None, None, |_, _, _| {
                 Ok(ApiSignedHeaders {
                     authorization: "Bearer ficticio".into(),
                     x_device_ts: "1".into(),
@@ -816,17 +996,28 @@ mod tests_inciertas {
 
     #[test]
     fn el_id_que_genera_el_repositorio_no_cuenta_para_reconocerla() {
-        let a = huella(&Method::POST, "/v1/venta-rapida/lineas", br#"{"id_detalle":"a","id_producto":"p"}"#, &["id_detalle"]);
-        let b = huella(&Method::POST, "/v1/venta-rapida/lineas", br#"{"id_detalle":"b","id_producto":"p"}"#, &["id_detalle"]);
+        let a = huella(&Method::POST, "/v1/venta-rapida/lineas", br#"{"id_detalle":"a","id_producto":"p"}"#, &["id_detalle"], Some("ana"));
+        let b = huella(&Method::POST, "/v1/venta-rapida/lineas", br#"{"id_detalle":"b","id_producto":"p"}"#, &["id_detalle"], Some("ana"));
         assert_eq!(a, b);
     }
 
     #[test]
     fn otro_cuerpo_otra_ruta_u_otro_metodo_son_otra_peticion() {
-        let base = huella(&Method::POST, "/v1/mesas/lineas", br#"{"id_producto":"p"}"#, &[]);
-        assert_ne!(base, huella(&Method::POST, "/v1/mesas/lineas", br#"{"id_producto":"q"}"#, &[]));
-        assert_ne!(base, huella(&Method::POST, "/v1/reservas", br#"{"id_producto":"p"}"#, &[]));
-        assert_ne!(base, huella(&Method::PUT, "/v1/mesas/lineas", br#"{"id_producto":"p"}"#, &[]));
+        let base = huella(&Method::POST, "/v1/mesas/lineas", br#"{"id_producto":"p"}"#, &[], Some("ana"));
+        assert_ne!(base, huella(&Method::POST, "/v1/mesas/lineas", br#"{"id_producto":"q"}"#, &[], Some("ana")));
+        assert_ne!(base, huella(&Method::POST, "/v1/reservas", br#"{"id_producto":"p"}"#, &[], Some("ana")));
+        assert_ne!(base, huella(&Method::PUT, "/v1/mesas/lineas", br#"{"id_producto":"p"}"#, &[], Some("ana")));
+    }
+
+    /// SEC-SESION (RI-64): el cuerpo ya no dice quién la manda; lo dice la sesión. La misma
+    /// petición de otra persona, o sin sesión, es otra petición, y no hereda la clave de la anterior.
+    #[test]
+    fn la_misma_peticion_de_otra_persona_es_otra_peticion() {
+        let cuerpo = br#"{"id_producto":"p","cantidad":1}"#;
+        let de = |quien| huella(&Method::POST, "/v1/mesas/lineas", cuerpo, &[], quien);
+        assert_eq!(de(Some("ana")), de(Some("ana")));
+        assert_ne!(de(Some("ana")), de(Some("pedro")));
+        assert_ne!(de(Some("ana")), de(None));
     }
 
     #[test]
@@ -855,6 +1046,337 @@ mod tests_inciertas {
         let antes = Instant::now();
         r.anotar("h".into(), Some(incierta("k1", "{}", antes)));
         assert!(r.retomar("h", antes + VENTANA_INCIERTA).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_sesion_personal {
+    //! SEC-SESION: la sesión personal en el transporte. Un servidor local hace de nube: recibe las
+    //! peticiones de verdad (firmadas con una firma ficticia, sin la identidad del equipo) y
+    //! contesta lo que diga cada test.
+
+    use super::*;
+    use crate::sesion_personal::CredencialPersonal;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    const SESION_CADUCADA: &str = r#"{"ok":false,"code":"sesion_caducada","error":"sesion_caducada"}"#;
+    const ENLACE_CADUCADO: &str = r#"{"ok":false,"code":"enlace_caducado","error":"enlace_caducado"}"#;
+
+    /// Una petición tal como llega: la línea de petición y las cabeceras (en minúsculas).
+    struct Recibida {
+        linea: String,
+        cabeceras: HashMap<String, String>,
+    }
+
+    impl Recibida {
+        fn sesion(&self) -> Option<&str> {
+            self.cabeceras.get(CABECERA_SESION_PERSONAL).map(String::as_str)
+        }
+        fn clave(&self) -> Option<&str> {
+            self.cabeceras.get("x-idempotency-key").map(String::as_str)
+        }
+    }
+
+    async fn leer(socket: &mut TcpStream) -> Recibida {
+        let mut leido = Vec::new();
+        let mut buf = [0u8; 4096];
+        let fin_cabeceras = loop {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "la conexión se cerró a mitad de las cabeceras");
+            leido.extend_from_slice(&buf[..n]);
+            if let Some(i) = leido.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+        };
+        let texto = String::from_utf8(leido[..fin_cabeceras].to_vec()).unwrap();
+        let mut lineas = texto.split("\r\n");
+        let linea = lineas.next().unwrap().to_string();
+        let cabeceras: HashMap<String, String> = lineas
+            .filter_map(|l| l.split_once(':'))
+            .map(|(nombre, valor)| (nombre.to_ascii_lowercase(), valor.trim().to_string()))
+            .collect();
+        let largo: usize = cabeceras.get("content-length").map(|v| v.parse().unwrap()).unwrap_or(0);
+        while leido.len() < fin_cabeceras + largo {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "la conexión se cerró a mitad del cuerpo");
+            leido.extend_from_slice(&buf[..n]);
+        }
+        Recibida { linea, cabeceras }
+    }
+
+    async fn contestar(socket: &mut TcpStream, status: u16, json: &str) {
+        let respuesta = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+            json.len()
+        );
+        socket.write_all(respuesta.as_bytes()).await.unwrap();
+    }
+
+    /// Una nube que contesta, por orden, lo que se le diga, y devuelve lo que ha recibido.
+    async fn nube(respuestas: Vec<(u16, &'static str)>) -> (String, tokio::task::JoinHandle<Vec<Recibida>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let servidor = tokio::spawn(async move {
+            let mut recibidas = Vec::new();
+            for (status, json) in respuestas {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                recibidas.push(leer(&mut socket).await);
+                contestar(&mut socket, status, json).await;
+            }
+            recibidas
+        });
+        (base, servidor)
+    }
+
+    fn credencial_de(id: &str, token: &str) -> CredencialPersonal {
+        CredencialPersonal::nueva(id, TokenSesionPersonal::new(token))
+    }
+
+    /// Un aviso de rechazo que sólo anota lo que le llega.
+    fn anotador() -> (AvisoDeRechazo, Arc<Mutex<Vec<RechazoDeSesion>>>) {
+        let anotados = Arc::new(Mutex::new(Vec::new()));
+        let dentro = anotados.clone();
+        let aviso: AvisoDeRechazo = Arc::new(move |r| {
+            dentro.lock().unwrap().push(r);
+            Box::pin(async {})
+        });
+        (aviso, anotados)
+    }
+
+    #[tokio::test]
+    async fn la_cabecera_va_con_la_sesion_puesta_y_no_sin_ella() {
+        let (base, servidor) = nube(vec![(200, "{}"), (200, "{}")]).await;
+        let credencial = CredencialCompartida::default();
+        let cliente = CloudClient::de_pruebas_con(base, credencial.clone());
+
+        // Tras el login, el shell la pone: va en todas.
+        credencial.poner(Some(credencial_de("ana", "token-de-ana")));
+        let _: serde_json::Value = cliente.get_json("/v1/mesas").await.unwrap();
+        // Tras el logout, el shell la quita: ya no va.
+        credencial.quitar();
+        let _: serde_json::Value = cliente.get_json("/v1/mesas").await.unwrap();
+
+        let r = servidor.await.unwrap();
+        assert_eq!(r[0].sesion(), Some("token-de-ana"));
+        assert_eq!(r[1].sesion(), None, "sin sesión, sin cabecera");
+    }
+
+    /// Sólo este transporte lleva la sesión personal: el emparejamiento, el ticket del socket, la
+    /// telemetría, los interruptores y las imágenes van por `PairingAdapter` (firmados como `anon`,
+    /// `tpv` o `handy`), que no la conoce. Que nadie más la escriba.
+    #[test]
+    fn solo_el_cliente_de_la_nube_escribe_la_cabecera() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut fuentes = Vec::new();
+        for dir in [
+            crates.join("tpv-infra-licensing/src"),
+            crates.join("tpv-telemetry/src"),
+            crates.join("tpv-application/src"),
+            crates.join("tpv-infra-http/src"),
+            crates.join("../apps/tpv-main/src-tauri/src"),
+        ] {
+            let mut pila = vec![dir];
+            while let Some(d) = pila.pop() {
+                for entrada in std::fs::read_dir(&d).unwrap() {
+                    let ruta = entrada.unwrap().path();
+                    if ruta.is_dir() {
+                        pila.push(ruta);
+                    } else if ruta.extension().is_some_and(|x| x == "rs") {
+                        fuentes.push(ruta);
+                    }
+                }
+            }
+        }
+        assert!(fuentes.len() > 80, "sólo se han leído {} ficheros", fuentes.len());
+        // El nombre entre comillas, como lo escribe el código (los comentarios lo citan entre `…`).
+        let literal = format!("{0}x-sesion-personal{0}", '"');
+        let quienes: Vec<String> = fuentes
+            .iter()
+            .filter(|ruta| std::fs::read_to_string(ruta).unwrap().to_ascii_lowercase().contains(&literal))
+            .map(|ruta| ruta.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(quienes, vec!["client.rs".to_string()], "la cabecera de la sesión personal sólo la escribe client.rs");
+    }
+
+    #[tokio::test]
+    async fn el_logout_manda_el_token_que_se_quito_y_no_el_puesto() {
+        let (base, servidor) = nube(vec![(200, r#"{"ok":true}"#)]).await;
+        let credencial = CredencialCompartida::default();
+        let cliente = CloudClient::de_pruebas_con(base, credencial.clone());
+        // Ana sale (su token se quita) y Pedro entra antes de que el logout de Ana llegue a salir.
+        credencial.poner(Some(credencial_de("pedro", "token-de-pedro")));
+
+        cliente
+            .cerrar_sesion_personal(&TokenSesionPersonal::new("token-de-ana"))
+            .await
+            .unwrap();
+
+        let r = servidor.await.unwrap();
+        assert_eq!(r[0].linea, "POST /v1/login/logout HTTP/1.1");
+        assert_eq!(r[0].sesion(), Some("token-de-ana"));
+        assert!(r[0].clave().is_some(), "es una escritura: lleva su clave");
+        assert_eq!(credencial.id_usuario().as_deref(), Some("pedro"), "la de Pedro sigue puesta");
+    }
+
+    /// Ana pide algo; mientras viaja, Ana sale y entra Pedro. El `sesion_caducada` de la petición de
+    /// Ana no puede quitar la credencial de Pedro.
+    #[tokio::test]
+    async fn un_rechazo_de_una_credencial_anterior_no_toca_la_actual() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (llego, ha_llegado) = tokio::sync::oneshot::channel::<()>();
+        let (sigue, puede_seguir) = tokio::sync::oneshot::channel::<()>();
+        let servidor = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let recibida = leer(&mut socket).await;
+            llego.send(()).unwrap();
+            puede_seguir.await.unwrap();
+            contestar(&mut socket, 403, SESION_CADUCADA).await;
+            recibida
+        });
+
+        let credencial = CredencialCompartida::default();
+        let ana = credencial_de("ana", "token-de-ana");
+        let de_ana = ana.generacion();
+        credencial.poner(Some(ana));
+        let cliente = Arc::new(CloudClient::de_pruebas_con(base, credencial.clone()));
+        let (aviso, anotados) = anotador();
+        cliente.al_rechazar_la_sesion(aviso);
+
+        let pide = tokio::spawn({
+            let cliente = cliente.clone();
+            async move { cliente.get_json::<serde_json::Value>("/v1/mesas").await }
+        });
+        ha_llegado.await.unwrap();
+        let pedro = credencial_de("pedro", "token-de-pedro");
+        let de_pedro = pedro.generacion();
+        credencial.poner(Some(pedro));
+        sigue.send(()).unwrap();
+
+        let e = pide.await.unwrap().expect_err("la nube la ha rechazado");
+        assert_eq!(e.code(), ErrorCode::SesionCaducada);
+        assert_eq!(servidor.await.unwrap().sesion(), Some("token-de-ana"));
+        // Al shell le llega con qué credencial salió, para que no cierre la de Pedro.
+        assert_eq!(
+            *anotados.lock().unwrap(),
+            vec![RechazoDeSesion { codigo: ErrorCode::SesionCaducada, generacion: Some(de_ana), vinculo: None }]
+        );
+        assert_eq!(credencial.generacion(), Some(de_pedro), "la de Pedro sigue puesta");
+    }
+
+    /// Sin shell que avisar, el cliente quita él mismo la credencial rechazada, si sigue puesta.
+    #[tokio::test]
+    async fn un_rechazo_de_la_sesion_puesta_la_quita() {
+        let (base, servidor) = nube(vec![(403, SESION_CADUCADA)]).await;
+        let credencial = CredencialCompartida::default();
+        credencial.poner(Some(credencial_de("ana", "token-de-ana")));
+        let cliente = CloudClient::de_pruebas_con(base, credencial.clone());
+
+        let e = cliente.get_json::<serde_json::Value>("/v1/mesas").await.expect_err("rechazada");
+        assert_eq!(e.code(), ErrorCode::SesionCaducada);
+        servidor.await.unwrap();
+        assert_eq!(credencial.generacion(), None);
+    }
+
+    /// `enlace_caducado` se avisa siempre, también sin sesión personal (el login, el fichaje, las
+    /// lecturas de antes de entrar). `sesion_caducada` sin ella es sólo el error de esa petición.
+    #[tokio::test]
+    async fn el_enlace_caducado_se_avisa_sin_credencial_y_la_sesion_caducada_no() {
+        let (base, servidor) = nube(vec![(403, ENLACE_CADUCADO), (403, SESION_CADUCADA)]).await;
+        let cliente = CloudClient::de_pruebas_con(base, CredencialCompartida::default());
+        let (aviso, anotados) = anotador();
+        cliente.al_rechazar_la_sesion(aviso);
+
+        let e = cliente.get_json::<serde_json::Value>("/v1/login/users").await.expect_err("rechazada");
+        assert_eq!(e.code(), ErrorCode::EnlaceCaducado);
+        let e = cliente.get_json::<serde_json::Value>("/v1/login/users").await.expect_err("rechazada");
+        assert_eq!(e.code(), ErrorCode::SesionCaducada);
+        servidor.await.unwrap();
+
+        assert_eq!(
+            *anotados.lock().unwrap(),
+            vec![RechazoDeSesion { codigo: ErrorCode::EnlaceCaducado, generacion: None, vinculo: None }]
+        );
+    }
+
+    /// Una petición del vínculo de antes llega tarde con `enlace_caducado`, cuando ya han vuelto a
+    /// vincular el equipo: al shell le llega con el vínculo con el que SALIÓ, no con el de ahora, para que
+    /// no rechace la presencia del nuevo ni le corte el socket.
+    #[tokio::test]
+    async fn un_enlace_caducado_tardio_lleva_el_vinculo_con_el_que_salio() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (llego, ha_llegado) = tokio::sync::oneshot::channel::<()>();
+        let (sigue, puede_seguir) = tokio::sync::oneshot::channel::<()>();
+        let servidor = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            leer(&mut socket).await;
+            llego.send(()).unwrap();
+            puede_seguir.await.unwrap();
+            contestar(&mut socket, 403, ENLACE_CADUCADO).await;
+        });
+
+        let vinculo = Arc::new(std::sync::atomic::AtomicU64::new(7));
+        let cliente = Arc::new(CloudClient::de_pruebas_con(base, CredencialCompartida::default()));
+        let (aviso, anotados) = anotador();
+        cliente.al_rechazar_la_sesion(aviso);
+        cliente.con_el_vinculo({
+            let vinculo = vinculo.clone();
+            Arc::new(move || Some(vinculo.load(std::sync::atomic::Ordering::SeqCst)))
+        });
+
+        let pide = tokio::spawn({
+            let cliente = cliente.clone();
+            async move { cliente.get_json::<serde_json::Value>("/v1/mesas").await }
+        });
+        ha_llegado.await.unwrap();
+        // Mientras viaja, lo vinculan de nuevo.
+        vinculo.store(8, std::sync::atomic::Ordering::SeqCst);
+        sigue.send(()).unwrap();
+
+        let e = pide.await.unwrap().expect_err("la nube la ha rechazado");
+        assert_eq!(e.code(), ErrorCode::EnlaceCaducado);
+        servidor.await.unwrap();
+        assert_eq!(
+            *anotados.lock().unwrap(),
+            vec![RechazoDeSesion { codigo: ErrorCode::EnlaceCaducado, generacion: None, vinculo: Some(7) }]
+        );
+    }
+
+    /// RI-64 (9.11): un rechazo de la sesión no dice si la escritura se aplicó —la nube la para
+    /// antes—, así que no resuelve la incierta. Quien vuelve a entrar y repite sale con la clave y
+    /// los bytes de la primera, y el Durable Object no la duplica.
+    #[tokio::test]
+    async fn un_rechazo_de_la_sesion_no_resuelve_la_escritura_incierta() {
+        let (base, servidor) = nube(vec![
+            (503, r#"{"ok":false,"error":"hub_unavailable"}"#),
+            (403, SESION_CADUCADA),
+            (200, r#"{"ok":true}"#),
+            (200, r#"{"ok":true}"#),
+        ])
+        .await;
+        let credencial = CredencialCompartida::default();
+        credencial.poner(Some(credencial_de("ana", "token-1")));
+        let cliente = CloudClient::de_pruebas_con(base, credencial.clone());
+        let cuerpo = serde_json::json!({ "id_producto": "p", "cantidad": 1 });
+        let linea = || cliente.post_json::<_, serde_json::Value>("/v1/mesas/lineas", &cuerpo);
+
+        assert!(linea().await.is_err(), "503: incierta");
+        let e = linea().await.expect_err("la sesión ha caducado");
+        assert_eq!(e.code(), ErrorCode::SesionCaducada);
+        assert_eq!(credencial.generacion(), None, "la credencial rechazada se quita");
+        // Ana vuelve a entrar (otra credencial, la misma persona) y repite.
+        credencial.poner(Some(credencial_de("ana", "token-2")));
+        linea().await.expect("ahora entra");
+        linea().await.expect("y otra vez es otra línea");
+
+        let r = servidor.await.unwrap();
+        let primera = r[0].clave().expect("con clave");
+        assert_eq!(r[1].clave(), Some(primera), "el rechazo de la sesión sale con la clave de la incierta");
+        assert_eq!(r[2].clave(), Some(primera), "y al volver a entrar, también");
+        assert_ne!(r[3].clave(), Some(primera), "resuelta, la siguiente es otra operación");
+        assert_eq!(r[2].sesion(), Some("token-2"));
     }
 }
 
@@ -902,7 +1424,7 @@ mod tests_mensaje_sin_datos {
         let client = CloudClient::de_pruebas(base);
         let query = [("telefono", TELEFONO.to_string()), ("email", EMAIL.to_string())];
         let rb = client
-            .preparar(Method::GET, "/v1/reservas/buscar-cliente", &query, b"", None, firma_simulada)
+            .preparar(Method::GET, "/v1/reservas/buscar-cliente", &query, b"", None, None, firma_simulada)
             .unwrap();
 
         // El control: la URL que sale sí lleva los datos, codificados.
@@ -1088,7 +1610,7 @@ mod tests_ningun_mensaje_lleva_el_error_ni_el_cuerpo {
     /// Lo que salta y no es un mensaje.
     const NO_SON_MENSAJES: &[(&str, &str)] = &[
         // La huella de una escritura incierta (RI-64): no sale de `EscriturasInciertas`.
-        ("client.rs", "«{} {path} {cuerpo}»"),
+        ("client.rs", "«{quien} {} {path} {cuerpo}»"),
     ];
 
     /// La marca que deja en el código cada texto entre comillas.

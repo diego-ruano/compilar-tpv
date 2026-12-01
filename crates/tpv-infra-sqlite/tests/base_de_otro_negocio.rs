@@ -296,7 +296,7 @@ impl PairingService for Nube {
             otro => Err(AppError::external(format!("respuesta no prevista para {otro}"))),
         }
     }
-    async fn pair_create(&self) -> AppResult<PairCreateResult> {
+    async fn pair_create(&self, _: i64) -> AppResult<PairCreateResult> {
         unimplemented!()
     }
     async fn upload_image(&self, _: &str, _: &str, _: &str, _: Vec<u8>, _: &str) -> AppResult<ResultadoSubidaImagen> {
@@ -676,7 +676,7 @@ async fn la_licencia_de_otro_negocio_espera_al_arranque_que_aparta_todo_lo_del_a
     // ── 1. Hasta el reinicio, todo sigue siendo de A ────────────────────────────────────────
     todo_sigue_siendo_de_a(&e).await;
     let login = SqliteLoginRepository::new(e.db.clone());
-    assert_eq!(login.login(ADMIN_USUARIO_ID, "2580").await.unwrap().id_usuario, ADMIN_USUARIO_ID, "se entra en A");
+    assert_eq!(login.login(ADMIN_USUARIO_ID, "2580").await.unwrap().ok.id_usuario, ADMIN_USUARIO_ID, "se entra en A");
     drop(login);
     // La copia diaria que toque es de A, con su sello: se aparta con lo demás.
     let copia = recovery::create_backup(&e.db, &e.dir).await.unwrap().expect("se hace").id;
@@ -784,7 +784,7 @@ async fn lo_que_estaba_en_marcha_con_a_termina_como_de_a_y_el_reinicio_lo_aparta
     };
     let (entrado, traido, ()) = tokio::join!(entrar, traer, activar_y_soltar);
 
-    let entrado = entrado.unwrap();
+    let entrado = entrado.unwrap().ok;
     assert_eq!(entrado.id_usuario, ADMIN_USUARIO_ID, "el login termina dentro de A");
     traido.unwrap();
     assert_eq!(*nube.firmadas_con.lock().unwrap(), vec![Some(NEGOCIO_A.to_string())], "pedido con lo de A");

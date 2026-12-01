@@ -47,9 +47,11 @@ const PRIMITIVAS_DE_ROL = /\b(isTpvDevice|tieneRol|rolDelDispositivo)\s*\(/g;
  * al activar una licencia, por no traer la firma del equipo o traerla con la hora fuera de margen
  * (AUD-01, `exigirFirma`); la firma en sí se comprueba detrás del validador, porque la clave pública
  * viaja en el cuerpo. Y el tope del cuerpo de una ruta anónima (AUD-34, `topeAnonimo` o un
- * `bodyLimit` a mano), si se escribe en la cadena de la ruta.
+ * `bodyLimit` a mano), si se escribe en la cadena de la ruta. Y, SEC-SESION, las marcas de la sesión
+ * personal (`middleware/sesionPersonal.ts`): sin sesión, sin el permiso o con el enlace caducado, la
+ * Handy recibe su 403 y no un 400 que le describe el schema.
  */
-const VETOS = /\b(soloLaMain\w*|filtroExterior|puertaPublica|limitadorAltas|verificacionHumana|topeDelCuerpo|topeAnonimo|bodyLimit|exigirFirma)\b/g;
+const VETOS = /\b(soloLaMain\w*|filtroExterior|puertaPublica|limitadorAltas|verificacionHumana|topeDelCuerpo|topeAnonimo|bodyLimit|exigirFirma|conSesion|conPermiso|soloAdministrador|sinSesion)\b/g;
 
 /** Dónde empieza el ÚLTIMO veto: con varios en la cadena, todos van delante del validador. */
 function ultimoVeto(bloque: string): number {
@@ -57,7 +59,7 @@ function ultimoVeto(bloque: string): number {
 }
 
 /** Lo que lee el cuerpo de la petición. */
-const VALIDADORES = /\b(cuerpo|cuerpoConIdentificador|cuerpoTolerante)\s*\(/;
+const VALIDADORES = /\b(cuerpo|cuerpoConIdentificador|cuerpoTolerante|cuerpoOpcional)\s*\(/;
 
 /**
  * Cada `X.post("…", …)` con su cadena de middlewares y su handler, y **nada más**.

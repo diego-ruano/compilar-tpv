@@ -1,3 +1,4 @@
+import type { Actor } from "../lib/permisos";
 import type { ModoDeVuelta } from "./tenantHub.instante";
 import type { SubidaParaSoporte } from "./tenantHub.subida";
 import type { InternalApplyCommand } from "./tenantHub.types";
@@ -20,6 +21,13 @@ export type IdentidadDelWorker = {
 	 * de pasar la petición (`vetoDeLicencia`: `device_replaced`).
 	 */
 	rol: string;
+	/**
+	 * SEC-SESION · Hasta cuándo trabaja la Handy (`devices.enlace_hasta_ms`), de la misma fila que el
+	 * rol. Ausente o `null`: sin enlace, y una Handy así no trabaja. Es opcional sólo para que no lo
+	 * tenga que escribir una identidad de prueba que no va de esto; el Worker lo pasa siempre
+	 * (`lib/enElHub.ts`).
+	 */
+	enlaceHastaMs?: number | null;
 };
 
 export type ApplyParams = {
@@ -31,6 +39,13 @@ export type ApplyParams = {
 	cloudPayload?: unknown;
 	clientNow?: string;
 };
+
+/**
+ * SEC-SESION · Lo que contesta `autorizarPersona`: la persona de la sesión personal, o el rechazo
+ * (`sesion_caducada`, `usuario_inactivo`, `permiso_denegado`, o lo que conteste la base del negocio)
+ * como dato, con su estado.
+ */
+export type PersonaAutorizada = { ok: true; actor: Actor } | { ok: false; error: string; status: number };
 
 /** Los errores de negocio son datos: RPC no conserva las propiedades de una subclase de Error. */
 export type ResultadoAplicacion =

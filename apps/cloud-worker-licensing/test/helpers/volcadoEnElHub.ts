@@ -34,6 +34,16 @@ export async function pedirEnElHub(
 			aprovisionar: async () => {
 				throw new Error("un volcado no da de alta la base");
 			},
+			// SEC-SESION: la Main no tiene sesión personal.
+			abrirSesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
+			sesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
+			cerrarSesionPersonal: async () => {
+				throw new Error("la Main no tiene sesión personal");
+			},
 		},
 		async () => {
 			const r = await pedir();

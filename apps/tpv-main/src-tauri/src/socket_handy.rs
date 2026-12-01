@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{sync::{watch, Notify}, time::Instant};
 use tpv_application::{error::{AppError, AppResult}, ports::{canal_nube::CanalNube, licensing::PairingService}, use_cases::{autorizacion_guardada::Canal, presencia_handy::{self, AlVolver, PresenciaHandy, PLAZO_PONG_MS}, saludo_socket}};
-use tpv_contracts::socket_handy::{AvisoSocketHandy, ConexionHandy, EstadoSocketHandy};
+use tpv_contracts::errors::ErrorCode;
+use tpv_contracts::socket_handy::{AvisoSocketHandy, ConexionHandy, EstadoSocketHandy, RechazoHandy};
 use tpv_infra_http::websocket::{conectar, Latido};
 use tpv_infra_licensing::PairingAdapter;
 use crate::{AppState, DeviceMode};
@@ -22,6 +23,14 @@ pub(crate) struct HandyNativo {
 /// Un ping de comprobación por mandar: el latido y la conexión a la que pertenece.
 struct Comprobacion { latido: Latido, generacion: u64, conexion: u64 }
 
+/// SEC-SESION (9.14) · La presencia pasa a rechazada por el enlace. Devuelve si hay que cortar el
+/// socket: no, si ya lo estaba (ya se cortó al rechazarla).
+fn rechazar_por_el_enlace(p: &mut PresenciaHandy) -> bool {
+    let cortar = p.foto.rechazo != Some(RechazoHandy::Enlace);
+    p.rechazar(ErrorCode::EnlaceCaducado);
+    cortar
+}
+
 /// PERM-CACHE: la autorización guardada sólo vale mientras los avisos llegan, y por la conexión
 /// por la que llegan. Cada vez que cambia la foto del socket se le dice cuál es, con el cerrojo de
 /// `presencia` todavía cogido: quien vea la foto nueva ya no encuentra lo guardado con la anterior.
@@ -36,6 +45,12 @@ impl HandyNativo {
 
     pub fn estado(&self) -> EstadoSocketHandy {
         self.presencia.lock().unwrap_or_else(|e| e.into_inner()).foto.clone()
+    }
+
+    /// La generación de la presencia: el vínculo del equipo. Cambia con `contexto_cambiado` (vincularlo
+    /// de nuevo, desvincularlo, cambiar de modo).
+    pub fn generacion(&self) -> u64 {
+        self.presencia.lock().unwrap_or_else(|e| e.into_inner()).foto.generacion
     }
 
     fn publicar(&self, app: &AppHandle, generacion: u64, cambio: impl FnOnce(&mut PresenciaHandy)) {
@@ -96,6 +111,35 @@ impl HandyNativo {
                 None
             }
         }
+    }
+
+    /// SEC-SESION (9.14) · La nube dice que el enlace para trabajar de este equipo ha caducado. La
+    /// presencia pasa a «rechazada por el enlace» —`AppBoot` pinta la espera con «Vincular de nuevo»,
+    /// a pantalla entera o encima de la aplicación— y se corta el socket vivo, que con el enlace
+    /// caducado no tiene que seguir abierto: al reconectar, la nube rechaza el ticket con el mismo
+    /// código y la presencia se queda ahí, sin reintentar sola, hasta que lo vuelvan a vincular.
+    ///
+    /// Si ya estaba rechazada por el enlace no se vuelve a cortar: cada petición rechazada pediría
+    /// otro ticket. `vinculo` es la generación con la que SALIÓ la petición rechazada: si entretanto
+    /// lo han vuelto a vincular (otra generación), lo que llega tarde del vínculo de antes no toca nada
+    /// del nuevo, ni su presencia ni su socket.
+    pub fn enlace_caducado(&self, app: &AppHandle, vinculo: u64) -> bool {
+        let mut cortar = false;
+        // `publicar` no hace nada si la presencia ya es de otro vínculo, y `rechazar_el_enlace` lo
+        // vuelve a mirar con el cerrojo cogido.
+        self.publicar(app, vinculo, |p| cortar = self.rechazar_el_enlace(p, vinculo));
+        cortar
+    }
+
+    /// Con el cerrojo de `presencia` cogido: si la presencia sigue siendo del vínculo con el que salió
+    /// la petición rechazada, la rechaza por el enlace y, si no lo estaba ya, da la orden de cortar el
+    /// socket. La orden va con el cerrojo cogido, como en `decidir_al_volver`: no puede llegarle a la
+    /// conexión de otro vínculo. Devuelve si ha cortado.
+    fn rechazar_el_enlace(&self, p: &mut PresenciaHandy, vinculo: u64) -> bool {
+        if p.foto.generacion != vinculo { return false; }
+        let cortar = rechazar_por_el_enlace(p);
+        if cortar { self.orden.send_modify(|revision| *revision += 1); }
+        cortar
     }
 
     /// El ping de una comprobación no ha vuelto: corta esa conexión, y sólo ésa. Si entretanto se
@@ -219,6 +263,17 @@ pub(crate) fn arrancar(app: AppHandle) {
     });
 }
 
+/// SEC-SESION (9.14) · Ver `HandyNativo::enlace_caducado`.
+pub(crate) fn enlace_caducado(app: &AppHandle, vinculo: u64) {
+    if let Some(runtime) = app.try_state::<HandyNativo>() { runtime.enlace_caducado(app, vinculo); }
+}
+
+/// SEC-SESION · El vínculo del equipo ahora (la generación de la presencia), para que cada petición a
+/// la nube lo apunte al salir (`CloudClient::con_el_vinculo`). Sin el servicio de la Handy, `None`.
+pub(crate) fn vinculo(app: &AppHandle) -> Option<u64> {
+    app.try_state::<HandyNativo>().map(|runtime| runtime.generacion())
+}
+
 pub(crate) fn contexto_cambiado(app: &AppHandle) {
     if let Some(runtime) = app.try_state::<HandyNativo>() { runtime.contexto_cambiado(app); }
     // La Main comprueba el modo al despertar y sale de su sesión sin interrumpir transacciones.
@@ -291,6 +346,85 @@ mod tests {
         // …pero sí con el botón.
         assert!(servicio.decidir_al_volver(true).is_none());
         assert!(ordenado(&mut ordenes));
+    }
+
+    /// SEC-SESION (9.14): con el enlace caducado, la presencia pasa a «rechazada por el enlace» y el
+    /// socket vivo se corta una vez, no en cada petición rechazada. Volver a primer plano no lo
+    /// reintenta; «Reintentar» sí (y la nube volverá a rechazar el ticket hasta que lo vinculen).
+    #[test]
+    fn un_enlace_caducado_rechaza_la_presencia_y_corta_el_socket_una_vez() {
+        let (servicio, mut ordenes) = servicio();
+        conectar(&servicio);
+        {
+            let mut p = servicio.presencia.lock().unwrap();
+            assert!(rechazar_por_el_enlace(&mut p), "conectada: hay que cortar");
+            assert_eq!(p.foto.estado, ConexionHandy::Rechazada);
+            assert_eq!(p.foto.rechazo, Some(RechazoHandy::Enlace));
+            assert_eq!(p.foto.main_online, None);
+            assert!(!rechazar_por_el_enlace(&mut p), "ya rechazada por el enlace: no se vuelve a cortar");
+        }
+        assert!(!ordenado(&mut ordenes));
+        assert!(servicio.decidir_al_volver(false).is_none());
+        assert!(!ordenado(&mut ordenes), "volver a primer plano no reintenta un rechazo");
+        assert!(servicio.decidir_al_volver(true).is_none());
+        assert!(ordenado(&mut ordenes));
+        // Rechazada por otra cosa, el enlace sí corta.
+        let mut p = PresenciaHandy::default();
+        p.activar(Some("negocio-a".into()), true);
+        p.rechazar(ErrorCode::DeviceRevoked);
+        assert!(rechazar_por_el_enlace(&mut p));
+    }
+
+    /// Una petición del vínculo de antes, que tardaba, trae `enlace_caducado` cuando el equipo ya está
+    /// vinculado de nuevo y conectado: no rechaza la presencia del vínculo nuevo ni le corta el socket.
+    /// La del vínculo de ahora, sí (y una sola vez).
+    #[test]
+    fn un_enlace_caducado_tardio_del_vinculo_de_antes_no_toca_el_nuevo() {
+        let (servicio, mut ordenes) = servicio();
+        let (de_antes, _) = conectar(&servicio);
+        // Lo vinculan de nuevo (`contexto_cambiado` cambia la generación) y conecta.
+        let (de_ahora, conexion) = conectar(&servicio);
+        assert_ne!(de_antes, de_ahora);
+        assert_eq!(servicio.generacion(), de_ahora);
+        ordenado(&mut ordenes);
+
+        {
+            let mut p = servicio.presencia.lock().unwrap();
+            assert!(!servicio.rechazar_el_enlace(&mut p, de_antes));
+            assert!(p.es_la_conexion(de_ahora, conexion), "sigue conectado");
+            assert_eq!(p.foto.rechazo, None);
+        }
+        assert!(!ordenado(&mut ordenes), "su socket no se corta");
+
+        {
+            let mut p = servicio.presencia.lock().unwrap();
+            assert!(servicio.rechazar_el_enlace(&mut p, de_ahora));
+            assert_eq!(p.foto.rechazo, Some(RechazoHandy::Enlace));
+        }
+        assert!(ordenado(&mut ordenes), "el del vínculo de ahora sí se corta");
+        let mut p = servicio.presencia.lock().unwrap();
+        assert!(!servicio.rechazar_el_enlace(&mut p, de_ahora), "y una vez: ya estaba rechazado");
+        drop(p);
+        assert!(!ordenado(&mut ordenes));
+    }
+
+    /// `enlace_caducado` rechaza con el vínculo con el que salió la petición, no con el de ahora.
+    #[test]
+    fn el_enlace_caducado_publica_con_el_vinculo_de_la_peticion() {
+        let fuente = include_str!("socket_handy.rs");
+        let cuerpo = fuente.split("pub fn enlace_caducado(&self, app: &AppHandle, vinculo: u64)").nth(1).unwrap().split("\n    }").next().unwrap();
+        assert!(cuerpo.contains("self.publicar(app, vinculo, |p| cortar = self.rechazar_el_enlace(p, vinculo))"), "{cuerpo}");
+        assert!(!cuerpo.contains("estado().generacion"), "nunca con la generación de ahora: {cuerpo}");
+    }
+
+    /// Y la nube lo dice también al pedir el ticket: el bucle lo clasifica igual (`rechazar`).
+    #[test]
+    fn el_ticket_rechazado_por_el_enlace_deja_la_presencia_rechazada() {
+        let (servicio, _) = servicio();
+        let mut p = servicio.presencia.lock().unwrap();
+        p.activar(Some("negocio-a".into()), true);
+        assert!(p.rechazar(ErrorCode::EnlaceCaducado), "es un rechazo, no un fallo de red: espera larga");
+        assert_eq!(p.foto.rechazo, Some(RechazoHandy::Enlace));
     }
 
     #[test]

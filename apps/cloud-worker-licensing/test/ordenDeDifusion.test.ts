@@ -102,8 +102,9 @@ function prepararHub(hub: any, db: any): any[] {
 	hub.isMainReady = () => true;
 	hub.maybePurgeSyncLog = async () => {};
 	const difundidos: any[] = [];
-	hub.broadcastAuthed = (obj: any) => {
-		if (obj?.type === "change") difundidos.push(obj);
+	// SEC-SESION: los cambios salen por `broadcastChange` (a la Main, con su `opId` y su `Seq`).
+	hub.broadcastChange = (cambio: any) => {
+		difundidos.push({ type: "change", ...cambio });
 	};
 	return difundidos;
 }

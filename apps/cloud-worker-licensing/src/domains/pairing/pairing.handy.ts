@@ -265,10 +265,13 @@ async function licenciaActivaDelTenant(db: Base, tenantId: string): Promise<stri
  * La Handy recoge su token: el código está aprobado y ella prueba que es quien lo reclamó.
  *
  * EMPAREJAR-TOKEN: gastar el reto, gastar el código y dar de alta el dispositivo van en una operación
- * de la central (`recogerTokenDeLaHandy`), todo o nada; antes eran tres sentencias sueltas y un fallo
- * del alta dejaba el reto y el código gastados sin dispositivo. Y si lo que se pierde es la respuesta,
- * la Handy vuelve a preguntar con el mismo reto, que es el que gastó el código: se le firma otro token
- * del mismo alta (`entregarOtraVez`).
+ * de la central (`recogerTokenDeLaHandyConEnlace`), todo o nada; antes eran tres sentencias sueltas y
+ * un fallo del alta dejaba el reto y el código gastados sin dispositivo. Y si lo que se pierde es la
+ * respuesta, la Handy vuelve a preguntar con el mismo reto, que es el que gastó el código: se le firma
+ * otro token del mismo alta (`entregarOtraVez`).
+ *
+ * SEC-SESION: el alta le da también su enlace para trabajar, las horas que la Main puso en el código
+ * (`devices.enlace_hasta_ms`); volver a vincularla lo renueva. `entregarOtraVez` no lo toca.
  */
 export async function entregarToken(
 	db: ClienteCentral,
@@ -339,7 +342,7 @@ export async function entregarToken(
 	// exige es que lo haga firmando con SU clave, que es lo que prueba que es él. Dentro del
 	// mismo negocio la clave sí puede cambiar: es como se recupera un Handy que perdió la suya,
 	// y lo aprueba el dueño desde su Main. La regla va también dentro de la sentencia del alta
-	// (AUD-01, `recogerTokenDeLaHandy`): esta lectura no está en su transacción.
+	// (AUD-01, `recogerTokenDeLaHandyConEnlace`): esta lectura no está en su transacción.
 	try {
 		await exigirClaveSiEsDeOtroNegocio(db, deviceId, pubB64Raw, tenantId);
 	} catch (e: any) {
@@ -356,7 +359,7 @@ export async function entregarToken(
 
 	// Ahora, y no al aprobar, es cuando el dispositivo existe de verdad: el código está gastado,
 	// la firma es la de la clave que la Main aprobó y el token sale en esta respuesta.
-	const recogida = await db.operar("recogerTokenDeLaHandy", {
+	const recogida = await db.operar("recogerTokenDeLaHandyConEnlace", {
 		pairCode,
 		deviceId,
 		nonceB64,

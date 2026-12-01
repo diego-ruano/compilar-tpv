@@ -1,8 +1,7 @@
 //! Presencia de la Main, independiente de Tauri y del reloj/runtime concreto.
 use serde_json::Value;
-use tpv_contracts::{errors::ErrorCode, socket_handy::{ConexionHandy, EstadoSocketHandy, RechazoHandy}, sync::{CambioReplicado, SqlStatement}};
+use tpv_contracts::{errors::ErrorCode, socket_handy::{ConexionHandy, EstadoSocketHandy, RechazoHandy}, sync::CambioReplicado};
 use crate::error::{AppError, AppResult};
-use super::avisos_nube::aviso;
 
 pub const GRACIA_MS: u64 = 5_000;
 /// Plazo del `pong` al comprobar la conexión cuando la aplicación vuelve a primer plano.
@@ -73,6 +72,8 @@ impl PresenciaHandy {
         let motivo = match codigo {
             ErrorCode::DeviceRevoked => RechazoHandy::Dispositivo,
             ErrorCode::LicenseExpired | ErrorCode::LicenseNotFound => RechazoHandy::Licencia,
+            // SEC-SESION: el enlace para trabajar ha caducado; hasta que la vuelvan a vincular.
+            ErrorCode::EnlaceCaducado => RechazoHandy::Enlace,
             _ => return false,
         };
         self.foto.estado = ConexionHandy::Rechazada;
@@ -130,10 +131,14 @@ impl PresenciaHandy {
             Some("main_online") => self.foto.main_online = Some(true),
             Some("main_offline") => self.foto.main_online = Some(false),
             Some("main_volcando") => self.foto.volcando = booleano(&mensaje, "volcando")?,
+            // SEC-SESION (9.1): a una Handy la nube ya no le manda las sentencias del cambio, que
+            // llevaban datos del negocio (también los hashes de los PIN), sino el aviso que sale de
+            // ellas, calculado en el TenantHub con la misma tabla que `avisos_nube::aviso`
+            // (`avisos_casos.json`). Las sentencias, si llegaran, no se leen.
             Some("change") => {
-                let sentencias: Vec<SqlStatement> = serde_json::from_value(mensaje.get("statements").cloned().ok_or_else(|| AppError::external("Aviso sin cambios"))?)
+                let aviso: CambioReplicado = serde_json::from_value(mensaje.get("aviso").cloned().ok_or_else(|| AppError::external("Aviso sin cambios"))?)
                     .map_err(|_| AppError::external("Aviso de cambios inválido"))?;
-                return Ok(Some(aviso(&sentencias)));
+                return Ok(Some(aviso));
             }
             // DO-SUBIDA: la Main ha subido a la nube una tabla entera (una nube devuelta en modo
             // «main»): se releen esas tablas. Una Handy anterior a esto lo ignora.
@@ -189,12 +194,26 @@ mod tests {
         assert!(p.foto.generacion > anterior); assert_eq!(p.foto.main_online, None); assert!(!p.foto.volcando);
         p.activar(None, false); assert_eq!(p.foto.estado, ConexionHandy::Pausada);
     }
+    /// SEC-SESION (9.1): el cambio llega a la Handy como aviso (`CambioReplicado`), sin sentencias.
     #[test]
-    fn un_aviso_de_cambio_no_expone_sentencias_ni_argumentos() {
+    fn un_aviso_de_cambio_se_lee_del_aviso_de_la_nube() {
         let mut p = conectada();
-        let aviso = p.atender(json!({"type":"change","statements":[{"sql":"UPDATE Detalle_Comanda SET Cantidad=?1 WHERE ID_Comanda=?2","args":[2,"c1"]}]})).unwrap().unwrap();
+        let aviso = p.atender(json!({"type":"change","aviso":{"tablas":["detalle_comanda"],"comanda":{"ids":["c1"],"touchedComanda":true,"uncertain":false,"touchedCatalog":false}}})).unwrap().unwrap();
+        assert_eq!(aviso.tablas, Some(vec!["detalle_comanda".to_string()]));
         assert_eq!(aviso.comanda.ids, vec!["c1"]);
-        let serializado = serde_json::to_string(&aviso).unwrap(); assert!(!serializado.contains("sql")); assert!(!serializado.contains("Cantidad"));
+        assert!(aviso.comanda.touched_comanda && !aviso.comanda.uncertain && !aviso.comanda.touched_catalog);
+        // Sin tablas: se relee todo.
+        let todo = p.atender(json!({"type":"change","aviso":{"tablas":null,"comanda":{"ids":[],"touchedComanda":true,"uncertain":true,"touchedCatalog":true}}})).unwrap().unwrap();
+        assert_eq!(todo.tablas, None);
+    }
+
+    /// Las sentencias de un cambio no se leen, aunque lleguen: sin aviso, el error de siempre.
+    #[test]
+    fn las_sentencias_de_un_cambio_no_se_leen() {
+        let mut p = conectada();
+        let e = p.atender(json!({"type":"change","statements":[{"sql":"UPDATE Detalle_Comanda SET Cantidad=?1 WHERE ID_Comanda=?2","args":[2,"c1"]}]})).unwrap_err();
+        assert_eq!(e.code(), ErrorCode::External);
+        assert!(p.atender(json!({"type":"change","aviso":{"tablas":"todas"}})).is_err(), "un aviso que no encaja");
     }
     // DO-SUBIDA: lo que la Main sube entero se relee.
     #[test]
@@ -268,6 +287,23 @@ mod tests {
         otro.foto.conexion = conexion - 1; otro.confirmar(true, false);
         assert_eq!(otro.foto.conexion, conexion); assert!(!otro.es_la_conexion(generacion, conexion));
     }
+    /// SEC-SESION (9.14): con el enlace caducado la Handy no trabaja hasta que la vuelvan a vincular.
+    /// Es un rechazo como la revocación: bloquea al instante, no se reintenta solo y sólo una
+    /// conexión confirmada (tras volver a vincular) lo retira.
+    #[test]
+    fn un_enlace_caducado_es_un_rechazo_con_su_motivo() {
+        let mut p = conectada();
+        assert!(p.rechazar(ErrorCode::EnlaceCaducado));
+        assert_eq!(p.foto.estado, ConexionHandy::Rechazada);
+        assert_eq!(p.foto.rechazo, Some(RechazoHandy::Enlace));
+        assert_eq!(p.foto.main_online, None);
+        assert_eq!(p.al_volver(false, None), AlVolver::Nada);
+        p.activar(Some("negocio-a".into()), true);
+        assert_eq!(p.foto.rechazo, None, "volver a vincular empieza de cero");
+        // La sesión caducada no es un rechazo del aparato: es cosa del login.
+        assert!(!conectada().rechazar(ErrorCode::SesionCaducada));
+    }
+
     #[test]
     fn sin_identidad_no_acepta_presencia_y_la_licencia_se_distingue_de_la_red() {
         let mut p = PresenciaHandy::default(); p.activar(None, true);

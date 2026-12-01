@@ -239,6 +239,8 @@ function conectar(hub: any, deviceId: string, role: "tpv" | "handy" = "tpv", rec
 		pubkeyB64: null,
 		challenge: null,
 		recovering,
+		// SEC-SESION: la Handy, con el enlace de una recién vinculada.
+		enlaceHastaMs: ENLACE_VIGENTE(),
 	});
 	return escuchar(deviceId, par[0], par[1]);
 }
@@ -255,9 +257,22 @@ function sinSaludar(hub: any, deviceId: string, role: "tpv" | "handy"): Conexion
 		pubkeyB64: null,
 		challenge: { nonceB64: "n", expiresAtMs: Date.now() + 60_000 },
 		recovering: false,
+		enlaceHastaMs: ENLACE_VIGENTE(),
 	});
 	return escuchar(deviceId, par[0], par[1]);
 }
+
+/** SEC-SESION: hasta cuándo trabaja una Handy recién vinculada. */
+function ENLACE_VIGENTE(): number {
+	return Date.now() + 8 * 60 * 60 * 1000;
+}
+
+/**
+ * SEC-SESION: lo que le llega a una Handy de un alta de zona: el aviso, sin la operación ni sus
+ * sentencias (`tenantHub.avisos.ts`).
+ */
+const avisoDeZonas = (m: any) =>
+	m.type === "change" && m.opId === undefined && m.statements === undefined && Boolean(m.aviso?.tablas?.includes("zonas"));
 
 /**
  * El upgrade de verdad (`abrirWebSocket`): el DO acepta el socket y manda su reto. Con las cabeceras
@@ -632,7 +647,8 @@ describe("AUD-02 · el traslado sin aviso: la siguiente actividad echa a la Main
 				expect(await escribeLaHandy(hub, "op-handy", "z-handy")).toMatchObject({ ok: true });
 				hub.avisarEmparejamiento();
 				expect(await esperar(nueva, (m) => m.type === "pair_request")).toBeTruthy();
-				expect(await esperar(handy, (m) => m.type === "change" && m.opId === "op-nueva")).toBeTruthy();
+				// SEC-SESION: a la Handy, el aviso del alta de la Main nueva (la suya no le vuelve).
+				expect(await esperar(handy, avisoDeZonas)).toBeTruthy();
 				await unMomento();
 
 				expect(vieja.recibidos.slice(hasta).filter((m) => m.type === "change" || m.type === "pair_request")).toEqual([]);
@@ -1544,7 +1560,7 @@ describe("AUD-02 · el saludo", () => {
 				const hasta = vieja.recibidos.length;
 				await hub.webSocketMessage(nueva.servidor, applyLote("op-nueva", [altaDeZona("z-nueva")]));
 				expect(await acuseDe(nueva, "op-nueva")).toMatchObject({ ok: true, resultados: [{ ok: true }] });
-				expect(await esperar(handy, (m) => m.type === "change" && m.opId === "op-nueva")).toBeTruthy();
+				expect(await esperar(handy, avisoDeZonas)).toBeTruthy();
 				await unMomento();
 				expect(cambios(vieja, hasta)).toEqual([]);
 				expect(central.lecturas).toBe(1);

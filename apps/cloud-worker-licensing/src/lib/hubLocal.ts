@@ -11,6 +11,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Base } from "./sql";
 
 import type { ApplyParams, IdentidadDelWorker, ResultadoAplicacion } from "../durableObjects/tenantHub.rpc";
+import type { SesionComprobada } from "../durableObjects/tenantHub.sesiones";
 
 export type HubLocal = {
 	/** Quién pregunta, ya comprobado por el Worker. */
@@ -29,6 +30,16 @@ export type HubLocal = {
 	estaAprovisionado: () => boolean;
 	/** El alta: el esquema y el administrador inicial (`MotorTenantHub.aprovisionar`). */
 	aprovisionar: () => Promise<{ reused: boolean }>;
+	// SEC-SESION · La sesión personal de las Handy (`durableObjects/tenantHub.sesiones.ts`). Las tres
+	// pasan antes por la base del negocio, como `base` y `sql` (restaurando, sin aprovisionar o con la
+	// migración fallida contestan lo de siempre), y sólo la primera crea la tabla. Las usa
+	// `middleware/sesionPersonal.ts`: ninguna ruta escribe en una tabla `_*`.
+	/** Abre la sesión de `idUsuario` en el aparato (pisa la que tuviera) y devuelve su token. */
+	abrirSesionPersonal: (deviceId: string, idUsuario: string, huella: string) => Promise<string>;
+	/** La persona de la sesión del aparato con ese token, o por qué no vale. */
+	sesionPersonal: (deviceId: string, token: string | null) => Promise<SesionComprobada>;
+	/** El logout: cierra la sesión del aparato si es la de ese hash de token. */
+	cerrarSesionPersonal: (deviceId: string, tokenHash: string) => Promise<void>;
 };
 
 const enCurso = new AsyncLocalStorage<HubLocal>();

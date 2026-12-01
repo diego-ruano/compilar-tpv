@@ -19,8 +19,8 @@ import { buildApplyBatch } from "../src/durableObjects/tenantHub.lote";
 import { clienteLocal, GuardaIncumplida, loteEnBruto } from "../src/durableObjects/tenantHub.sqlite";
 
 import { createCliente, updateCliente } from "../src/domains/clientes/clientes.commands";
-import { punchEntrada, punchSalida, setTurnoPartido } from "../src/domains/login/login.commands";
-import { getOpenPunch } from "../src/domains/login/login.queries";
+import { FRASES_FICHAJE, punchEntrada, punchSalida, punchTurnoPartido } from "../src/domains/login/login.commands";
+import { getOpenPunch, hoy, parteSiguiente } from "../src/domains/login/login.queries";
 import {
 	anularPago,
 	createGasto,
@@ -373,8 +373,16 @@ import casoLoginPunchSalida from "../../../tests/contract/casos/login/punch_sali
 import goldenLoginPunchSalida from "../../../tests/contract/golden/login/punch_salida.json";
 import casoLoginPunchSalidaNoche from "../../../tests/contract/casos/login/punch_salida_turno_noche.json";
 import goldenLoginPunchSalidaNoche from "../../../tests/contract/golden/login/punch_salida_turno_noche.json";
-import casoLoginTurno from "../../../tests/contract/casos/login/set_turno_partido.json";
-import goldenLoginTurno from "../../../tests/contract/golden/login/set_turno_partido.json";
+import casoLoginParte2ConPartido from "../../../tests/contract/casos/login/punch_entrada_parte_2_con_partido.json";
+import goldenLoginParte2ConPartido from "../../../tests/contract/golden/login/punch_entrada_parte_2_con_partido.json";
+import casoLoginSalidaSinQuitar from "../../../tests/contract/casos/login/punch_salida_sin_quitar_partido.json";
+import goldenLoginSalidaSinQuitar from "../../../tests/contract/golden/login/punch_salida_sin_quitar_partido.json";
+import casoLoginQuitarConParte2 from "../../../tests/contract/casos/login/punch_quitar_partido_con_parte_2.json";
+import goldenLoginQuitarConParte2 from "../../../tests/contract/golden/login/punch_quitar_partido_con_parte_2.json";
+import casoLoginQuitarSinFichaje from "../../../tests/contract/casos/login/punch_quitar_partido_sin_fichaje.json";
+import goldenLoginQuitarSinFichaje from "../../../tests/contract/golden/login/punch_quitar_partido_sin_fichaje.json";
+import casoLoginMarcarNoche from "../../../tests/contract/casos/login/punch_marcar_partido_turno_noche.json";
+import goldenLoginMarcarNoche from "../../../tests/contract/golden/login/punch_marcar_partido_turno_noche.json";
 import casoHorGuardar from "../../../tests/contract/casos/horarios/guardar_asignacion.json";
 import goldenHorGuardar from "../../../tests/contract/golden/horarios/guardar_asignacion.json";
 import casoHorDelete from "../../../tests/contract/casos/horarios/delete_asignacion.json";
@@ -555,7 +563,16 @@ const CASOS = [
 		caso: casoLoginPunchSalidaNoche,
 		golden: goldenLoginPunchSalidaNoche,
 	},
-	{ nombre: "login_set_turno_partido", caso: casoLoginTurno, golden: goldenLoginTurno },
+	// SEC-SESION (9.8): el turno partido va en el fichaje, o solo.
+	{
+		nombre: "login_punch_entrada_parte_2_con_partido",
+		caso: casoLoginParte2ConPartido,
+		golden: goldenLoginParte2ConPartido,
+	},
+	{ nombre: "login_punch_salida_sin_quitar_partido", caso: casoLoginSalidaSinQuitar, golden: goldenLoginSalidaSinQuitar },
+	{ nombre: "login_punch_quitar_partido_con_parte_2", caso: casoLoginQuitarConParte2, golden: goldenLoginQuitarConParte2 },
+	{ nombre: "login_punch_quitar_partido_sin_fichaje", caso: casoLoginQuitarSinFichaje, golden: goldenLoginQuitarSinFichaje },
+	{ nombre: "login_punch_marcar_partido_turno_noche", caso: casoLoginMarcarNoche, golden: goldenLoginMarcarNoche },
 	{ nombre: "horarios_guardar_asignacion", caso: casoHorGuardar, golden: goldenHorGuardar },
 	{ nombre: "horarios_delete_asignacion", caso: casoHorDelete, golden: goldenHorDelete },
 ];
@@ -1091,39 +1108,40 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 			return;
 		}
 		case "login.punch": {
-			// El lado worker parte la operacion en dos comandos (la ruta decide cual segun el tipo);
-			// el efecto que se contrasta es el mismo que el de `exec_punch` en Rust.
-			if (caso.entrada.tipo === "entrada") {
-				aplicar(
-					hub,
-					sql,
-					punchEntrada({
-						id_usuario: caso.entrada.id_usuario,
-						fecha: caso.entrada.fecha,
-						parte: caso.entrada.parte,
-					}),
-				);
+			// El lado worker parte la operacion en tres comandos (la ruta decide cual segun el tipo);
+			// el efecto que se contrasta es el mismo que el de `exec_punch` en Rust. Lo que la ruta lee
+			// para construirlos (el día, la parte, la jornada en curso) se lee aquí igual.
+			const { id_usuario, tipo, rechazo } = caso.entrada;
+			// SEC-SESION (9.8): la casilla del turno partido, en el mismo lote o sola.
+			const turno_partido: boolean | null = caso.entrada.turno_partido ?? null;
+			let built;
+			if (tipo === "entrada") {
+				const fecha = await hoy(db);
+				built = punchEntrada({ id_usuario, fecha, parte: await parteSiguiente(db, id_usuario, fecha), turno_partido });
 			} else {
 				// RI-05: el fichaje que se cierra lo elige la misma consulta que usa la ruta, y no el
 				// caso: qué jornada cierra la salida (la de ayer en un turno de noche, nunca una
-				// olvidada) es parte de lo que se contrasta con `exec_punch`.
-				const enCurso = await getOpenPunch(db, caso.entrada.id_usuario);
-				if (!enCurso) throw new Error("login.punch: no hay jornada en curso que cerrar");
-				aplicar(
-					hub,
-					sql,
-					punchSalida({
-						id_usuario: caso.entrada.id_usuario,
-						id_fichaje: enCurso.id_fichaje,
-						fecha: enCurso.fecha,
-					}),
-				);
+				// olvidada) es parte de lo que se contrasta con `exec_punch`. Sin `tipo`, es también el
+				// día de la casilla (o hoy, sin jornada en curso).
+				const enCurso = await getOpenPunch(db, id_usuario);
+				const fecha = enCurso?.fecha ?? (await hoy(db));
+				if (tipo === "salida") {
+					if (!enCurso) throw new Error("login.punch: no hay jornada en curso que cerrar");
+					built = punchSalida({ id_usuario, id_fichaje: enCurso.id_fichaje, fecha, turno_partido });
+				} else {
+					if (turno_partido === null) throw new Error("login.punch: sin tipo ni turno partido");
+					built = punchTurnoPartido({ id_usuario, turno_partido, fecha });
+				}
 			}
-			return;
-		}
-		case "login.set_turno_partido": {
-			// El caso trae la fecha; la ruta la resuelve igual cuando no viene.
-			aplicar(hub, sql, setTurnoPartido(caso.entrada as any, caso.entrada.fecha));
+			try {
+				aplicar(hub, sql, built);
+				expect(rechazo, "el worker escribió lo que la Main rechaza").toBeUndefined();
+			} catch (e) {
+				// Lo que la Main rechaza con `conflict`, aquí lo rechaza la guarda del lote, con su frase.
+				if (!(rechazo === "conflict" && e instanceof GuardaIncumplida && e.message === FRASES_FICHAJE.partidoConSegundaParte)) {
+					throw e;
+				}
+			}
 			return;
 		}
 		case "horarios.copiar_semana": {
@@ -1490,8 +1508,9 @@ describe("borrar un ticket no se lleva su cobro (AUD-14)", () => {
 			hub.isMainReady = () => true;
 			hub.maybePurgeSyncLog = async () => {};
 			const difundidos: any[] = [];
-			hub.broadcastAuthed = (m: any) => {
-				if (m?.type === "change") difundidos.push(m);
+			// SEC-SESION: los cambios salen por `broadcastChange` (a la Main, con sus sentencias).
+			hub.broadcastChange = (cambio: any) => {
+				difundidos.push({ type: "change", ...cambio });
 			};
 
 			// La ruta lee: todavía no hay cobro.

@@ -341,6 +341,14 @@ fn plano(e: &Value) -> Result<Value, String> {
     Ok(json!({ "salons": salons }))
 }
 
+/// Lo que se ficha (SEC-SESION 9.8): una entrada, una salida, la casilla del turno partido o las dos
+/// cosas a la vez.
+fn fichaje(e: &Value) -> Result<Value, String> {
+    let turno_partido = e["turno_partido"].as_bool();
+    let tipo = crate::login::validar_fichaje(e["tipo"].as_str(), turno_partido)?;
+    Ok(json!({ "tipo": tipo, "turno_partido": turno_partido }))
+}
+
 /// El validador de cada dominio de la tabla: devuelve los campos que normaliza, o el motivo del
 /// rechazo. Un dominio que no esté aquí hace fallar el test: no se queda sin comprobar en silencio.
 fn validar(dominio: &str, entrada: &Value) -> Result<Value, String> {
@@ -369,6 +377,7 @@ fn validar(dominio: &str, entrada: &Value) -> Result<Value, String> {
         "trabajador" => trabajador(entrada),
         "categoria" => categoria(entrada),
         "proveedor" => proveedor(entrada),
+        "fichaje" => fichaje(entrada),
         otro => panic!("validacion_casos.json trae el dominio «{otro}» y este test no sabe validarlo"),
     }
 }

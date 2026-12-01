@@ -70,8 +70,8 @@ export async function loginOk(db: Base, idUsuario: string): Promise<LoginOk | nu
 		// LOGIN-06: email ausente → cadena vacía explícita (no un 'admin@local' falso).
 		email: r.email == null ? "" : String(r.email),
 		requiere_setup: Number(r.requiere_setup ?? 0),
-		// SEC-SESION: hasta cuándo trabaja la Handy (`devices.enlace_hasta_ms` de la central). Lo pone
-		// la ruta del login cuando lo lea de la identidad del aparato; hasta entonces, sin enlace.
+		// SEC-SESION: hasta cuándo trabaja la Handy (`devices.enlace_hasta_ms` de la central). No está en
+		// la base del negocio: lo pone la ruta del login, de la identidad del aparato.
 		enlace_hasta_ms: null,
 	};
 }
@@ -212,20 +212,6 @@ export const INICIO_MAS_ANTIGUO = "datetime('now','localtime','-16 hours')";
 export async function hoy(db: Base): Promise<string> {
 	const fechaRs = await db.execute("SELECT date('now','localtime') AS fecha;");
 	return String(rows(fechaRs)[0]?.fecha ?? "");
-}
-
-/**
- * ¿Está marcado el turno partido de ese día? Sin fila, no (es lo que vale por defecto). `fecha` es el
- * día que escribió `setTurnoPartido`, el que devuelve con su resultado. Para decidir por el estado
- * cuando no se sabe cuántas filas tocó la escritura (`decidirPorEstado`; salió en AUD-26).
- */
-export async function turnoPartidoDe(db: Base, idUsuario: string, fecha: string): Promise<boolean> {
-	const rs = await db.execute({
-		sql: `SELECT COALESCE((SELECT Turno_Partido FROM Fichaje_Dia
-			WHERE ID_Usuario = ?1 AND Fecha = ?2), 0) AS turno_partido;`,
-		args: [idUsuario, fecha],
-	});
-	return Number(rows(rs)[0]?.turno_partido ?? 0) === 1;
 }
 
 /**

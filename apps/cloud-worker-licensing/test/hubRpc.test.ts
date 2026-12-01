@@ -35,6 +35,8 @@ describe("TenantHub RPC", () => {
 			"crearBaseVacia", "restaurarDesdeCopia",
 			// DO-SUBIDA: reabrir la subida completa de la Main (administración).
 			"reabrirSubida",
+			// SEC-SESION: la persona de la sesión personal, para una ruta que se queda en el Worker.
+			"autorizarPersona",
 		].sort());
 	});
 

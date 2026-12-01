@@ -18,6 +18,9 @@ const VIDA_DEL_CODIGO_MS = 10 * 60 * 1000;
 /** Cuántas veces se reintenta si el código de 6 cifras ya existe. */
 const INTENTOS_DE_CODIGO = 10;
 
+/** SEC-SESION: las horas del enlace de la Handy cuando la Main no manda otras. */
+const HORAS_DEL_ENLACE_POR_DEFECTO = 8;
+
 /**
  * AUD-12: cuántos códigos vivos puede tener a la vez un negocio.
  *
@@ -59,6 +62,10 @@ function seisCifrasAlAzar(): string {
  * previa: en la base central cada escritura va con el cerrojo del escritor, así que el recuento y el
  * alta no se cruzan con otra creación simultánea. Los números se liberan con la purga diaria
  * (`server/purga.ts`), un día después de caducar.
+ *
+ * SEC-SESION: el código lleva las horas del enlace para trabajar de la Handy que se vincule con él
+ * (`horasEnlace`, ya validadas de 1 a 720 por `crearCodigoSchema`; sin ellas, las 8 de siempre). Las
+ * aplica el alta al recoger el token (`recogerTokenDeLaHandyConEnlace`).
  */
 export async function crearCodigo(
 	db: Base,
@@ -66,8 +73,10 @@ export async function crearCodigo(
 	tenantId: string,
 	deviceId: string,
 	now: number,
+	horasEnlace: number | null = null,
 ): Promise<Resultado> {
 	const expiresAtMs = now + VIDA_DEL_CODIGO_MS;
+	const horas = horasEnlace ?? HORAS_DEL_ENLACE_POR_DEFECTO;
 
 	const secretBytes = new Uint8Array(32);
 	crypto.getRandomValues(secretBytes);
@@ -92,15 +101,16 @@ export async function crearCodigo(
 					created_by_device_id,
 					status,
 					created_at_ms,
-					expires_at_ms
+					expires_at_ms,
+					horas_enlace
 				)
-				SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6
+				SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?8
 				WHERE (
 					SELECT COUNT(*) FROM pair_requests WHERE tenant_id = ?3 AND expires_at_ms >= ?5
 				) < ?7
 				ON CONFLICT(pair_code) DO NOTHING;
 			`,
-			args: [pairCode, secretHash, tenantId, deviceId, now, expiresAtMs, CODIGOS_VIVOS_POR_NEGOCIO],
+			args: [pairCode, secretHash, tenantId, deviceId, now, expiresAtMs, CODIGOS_VIVOS_POR_NEGOCIO, horas],
 		});
 
 		if (r.rowsAffected > 0) return ok({ pairCode, pairSecret, expiresAtMs });

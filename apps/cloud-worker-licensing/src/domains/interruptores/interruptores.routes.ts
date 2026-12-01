@@ -16,6 +16,7 @@ import type { Env } from "../../env";
 import { apagadosPara } from "../../lib/interruptores";
 import { cuerpoTolerante } from "../../lib/validacion";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { sinSesion } from "../../middleware/sesionPersonal";
 import { getDb } from "../../server/db";
 
 type Ctx = { Bindings: Env; Variables: TenantVars };
@@ -33,7 +34,8 @@ const consultaSchema = z.unknown().transform((entrada) => {
 	return { version };
 });
 
-interruptoresRoutes.post("/", cuerpoTolerante(consultaSchema), async (c) => {
+// SEC-SESION: lo pregunta el job del aparato, sin persona, y la respuesta no lleva nada del negocio.
+interruptoresRoutes.post("/", sinSesion("los interruptores los pregunta el aparato", { sinEnlace: true }), cuerpoTolerante(consultaSchema), async (c) => {
 	const { version } = c.req.valid("json");
 	const apagados = await apagadosPara(getDb(c.env), c.get("tenantId"), version);
 	return c.json({ ok: true, apagados });

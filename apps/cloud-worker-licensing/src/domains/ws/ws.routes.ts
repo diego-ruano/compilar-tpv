@@ -13,6 +13,7 @@ import type { Env } from "../../env";
 import { getDb } from "../../server/db";
 import { bytesToB64 } from "../../server/utils/base64";
 import { tenantAuth, type TenantVars } from "../../middleware/tenant";
+import { sinSesion } from "../../middleware/sesionPersonal";
 import { vetoDeLicencia } from "../../lib/licenciaEnUso";
 import { forbidden } from "../../server/utils/response";
 
@@ -35,7 +36,11 @@ wsRoutes.use("*", tenantAuth);
 const TICKET_TTL_MS = 30_000;
 
 // POST /v1/ws/ticket → { ok, ticket, expiresInMs }
-wsRoutes.post("/ticket", async (c) => {
+//
+// SEC-SESION: una Handy con el enlace caducado no saca ticket (403 `enlace_caducado`), y así su socket
+// no se vuelve a abrir: la Handy lo convierte en «vuelve a vincularla en la Main». El canje lo mira
+// otra vez, sin caché (`canje.ts`), y el TenantHub cierra el socket que siga abierto cuando vence.
+wsRoutes.post("/ticket", sinSesion("el socket es del aparato, no de la persona"), async (c) => {
 	// SYNC-17: la licencia manda, y se comprueba ANTES de emitir el ticket para no dar acceso al
 	// hub a un dispositivo que no debería estar replicando.
 	//

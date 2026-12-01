@@ -1,8 +1,10 @@
 // test/reintentoConRecuento.test.ts
 //
-// Las rutas de la Handy que miran cuántas filas tocó su escritura (`turno-partido` contesta 409 si
-// no pudo quitar el turno partido; `horarios/guardar`, 404 si la asignación ya no está) deciden con el
-// recuento cuando se sabe, y con el ESTADO cuando no (`decidirPorEstado`, en `lib/rutas.ts`).
+// Las rutas de la Handy que miran cuántas filas tocó su escritura (`horarios/guardar`, 404 si la
+// asignación ya no está) deciden con el recuento cuando se sabe, y con el ESTADO cuando no
+// (`decidirPorEstado`, en `lib/rutas.ts`). El turno partido lo hacía así en su ruta aparte; ahora va
+// en el fichaje (SEC-SESION 9.8) y lo decide la guarda de su lote, sin mirar el recuento: aquí se
+// comprueba que el reintento y la medianoche siguen contestando lo que toca.
 //
 // No siempre se sabe. Un reintento con la misma `X-Idempotency-Key` de una operación ya aplicada no
 // vuelve a ejecutarla: el DO devuelve el `Result_Json` que guardó al aplicarla, y para el recuento de
@@ -26,6 +28,8 @@ import { enElHub } from "./helpers/hub";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: y sin la sesión personal ni el enlace de verdad (se prueban por la `app` entera).
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 let dbActual: any = null;
 
@@ -55,8 +59,10 @@ vi.mock("../src/lib/tenantClient", async (original) => {
 const { loginRoutes } = await import("../src/domains/login/login.routes");
 const { trabajadoresRoutes } = await import("../src/domains/trabajadores/trabajadores.routes");
 const { buildApplyBatch } = await import("../src/durableObjects/tenantHub.lote");
+const { GuardaIncumplida } = await import("../src/durableObjects/tenantHub.sqlite");
 const { rewriteCmdNowLiterals } = await import("../src/durableObjects/tenantHub.tiempo");
 const { HubError, cuerpoDeErrorConStatus } = await import("../src/lib/errorHttp");
+const { FRASES_FICHAJE } = await import("../src/domains/login/login.commands");
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -84,28 +90,49 @@ const FECHA = "2026-11-11";
  * Un reintento con la misma clave nunca aplica nada: devuelve lo guardado. Como el DO de verdad, fija
  * «ahora» en el comando con la `X-Client-Now` de la petición. `antes` y `despues` son lo que hace
  * otro dispositivo justo antes de que se aplique y entre la respuesta perdida y el reintento.
+ *
+ * Las guardas del lote (SYNC-30) deciden como en el DO de verdad: una que no se cumple deshace el lote
+ * entero, no guarda nada para la clave y contesta su error. Con `respuesta-perdida`, la primera vez ese
+ * rechazo tampoco llega, y el reintento lo vuelve a decidir.
  */
 type Primera = "respuesta" | "sin-recuento" | "respuesta-perdida";
 type Ganchos = { antes?: (sql: any) => void; despues?: (sql: any) => void };
 
 function hubDePrueba(hub: any, sql: any, primera: Primera, ganchos: Ganchos = {}) {
 	const guardado = new Map<string, unknown>();
+	const vistas = new Set<string>();
 	return {
 		idFromName: (n: string) => n,
 		get: () => ({
 			aplicar: async (params: any) => {
 				if (guardado.has(params.opId)) return { ok: true, data: guardado.get(params.opId) };
+				const primeraVez = !vistas.has(params.opId);
+				vistas.add(params.opId);
 				ganchos.antes?.(sql);
 				const comando = params.clientNow ? rewriteCmdNowLiterals(params.command, params.clientNow) : params.command;
 				const lote = buildApplyBatch(comando);
 				const resultados: any[] = [];
-				hub.state.storage.transactionSync(() => {
-					sql.exec("PRAGMA defer_foreign_keys = ON;");
-					for (const st of lote.middle) {
-						const cur = sql.exec(st.sql, ...(st.args ?? []));
-						resultados.push({ rows: cur.toArray(), rowsAffected: cur.rowsWritten ?? 0 });
+				try {
+					hub.state.storage.transactionSync(() => {
+						sql.exec("PRAGMA defer_foreign_keys = ON;");
+						for (const st of lote.middle) {
+							const cur = sql.exec(st.sql, ...(st.args ?? []));
+							const filas = cur.toArray();
+							// Como `exigirGuarda`: el único valor de la primera fila, un número distinto de 0.
+							const valor = Object.values(filas[0] ?? {})[0];
+							if (st.guarda && !(typeof valor === "number" && valor !== 0)) {
+								throw new GuardaIncumplida(st.guarda);
+							}
+							resultados.push({ rows: filas, rowsAffected: cur.rowsWritten ?? 0 });
+						}
+					});
+				} catch (e) {
+					if (!(e instanceof GuardaIncumplida)) throw e;
+					if (primera === "respuesta-perdida" && primeraVez) {
+						throw new Error("la respuesta no llegó a la Handy", { cause: e });
 					}
-				});
+					return { ok: false, error: e.code, status: e.status };
+				}
 				guardado.set(params.opId, lote.storageResult);
 				ganchos.despues?.(sql);
 				if (primera === "sin-recuento") return { ok: true, data: lote.storageResult };
@@ -146,7 +173,10 @@ async function pedir(
 	return { status: res.status, json };
 }
 
-/** Un negocio con un camarero que tiene ficha de trabajador y un turno de mañana. */
+/**
+ * Un negocio con un camarero que tiene ficha de trabajador y un turno de mañana. Entra sin PIN
+ * (`Sin_PIN`): el fichaje no tiene que comprobar ninguno, y aquí lo que se prueba es su escritura.
+ */
 async function conHub(
 	nombre: string,
 	primera: Primera,
@@ -157,8 +187,8 @@ async function conHub(
 		const sql = hub.state.storage.sql;
 		crearEsquemaTenant(sql);
 		sql.exec(
-			`INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado)
-			 VALUES (?, (SELECT ID_Rol FROM Roles WHERE Nombre_Rol = 'Camarero'), 'eva@ficticio.invalid', 'x', 'Eva', 'Activo');`,
+			`INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado, Sin_PIN)
+			 VALUES (?, (SELECT ID_Rol FROM Roles WHERE Nombre_Rol = 'Camarero'), 'eva@ficticio.invalid', 'x', 'Eva', 'Activo', 1);`,
 			USUARIO,
 		);
 		sql.exec(`INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES (?, ?);`, TRABAJADOR, USUARIO);
@@ -191,90 +221,98 @@ function relojA(iso: string) {
 const ANTES_DE_MEDIANOCHE = `${FECHA} 23:59:00`;
 const PASADA_MEDIANOCHE = "2026-11-12 00:01:00";
 
-const QUITAR = { id_usuario: USUARIO, turno_partido: false, fecha: FECHA };
+// SEC-SESION (9.8): la casilla sola, sin fichaje, por `POST /v1/login/punch` (sin `tipo`).
+const FICHAR = "/v1/login/punch";
+const QUITAR = { id_usuario: USUARIO, pin: "", turno_partido: false };
+const MARCAR = { id_usuario: USUARIO, pin: "", turno_partido: true };
+const NO_SE_QUITA = { ok: false, error: FRASES_FICHAJE.partidoConSegundaParte };
 
-describe("turno partido: con el recuento, si se sabe; si no, por el estado", () => {
-	it("el reintento con la misma clave de una operación ya aplicada contesta ok", async () => {
+describe("turno partido en el fichaje: lo decide la guarda del lote, también en el reintento", () => {
+	it("el reintento con la misma clave de una operación ya aplicada contesta lo mismo", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
 		await conHub("reintento-turno-partido", "respuesta", async (sql, env) => {
 			const clave = "op-reintento-turno-partido";
 
-			const primero = await pedir("/v1/login/turno-partido", QUITAR, env, clave);
-			expect(primero).toEqual({ status: 200, json: { ok: true } });
+			const primero = await pedir(FICHAR, QUITAR, env, clave);
+			expect(primero.status).toBe(200);
+			expect(primero.json).toMatchObject({ fecha: FECHA, turno_partido: 0 });
 			expect(turnoPartido(sql)).toBe(0);
 
 			// La primera respuesta no llegó y la Handy reenvía con la misma clave: el DO no vuelve a
-			// aplicarla y devuelve lo que guardó (`null` en un `exec`). Quedó como se pidió: ok.
-			const reenvio = await pedir("/v1/login/turno-partido", QUITAR, env, clave);
-			expect(reenvio).toEqual({ status: 200, json: { ok: true } });
+			// aplicarla y devuelve lo que guardó (el día). Quedó como se pidió.
+			const reenvio = await pedir(FICHAR, QUITAR, env, clave);
+			expect(reenvio).toEqual(primero);
 			expect(turnoPartido(sql)).toBe(0);
 		});
 	});
 
-	it("con un segundo tramo ya fichado, quitarlo contesta 409 (el DO lo dice con un 0)", async () => {
+	it("con un segundo tramo ya fichado, quitarlo contesta 409 con la frase de la Main", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
 		await conHub("reintento-turno-partido-409", "respuesta", async (sql, env) => {
 			conSegundoTramo(sql);
-			const r = await pedir("/v1/login/turno-partido", QUITAR, env, "op-reintento-turno-partido-409");
-			expect(r.status).toBe(409);
+			const r = await pedir(FICHAR, QUITAR, env, "op-reintento-turno-partido-409");
+			expect(r).toEqual({ status: 409, json: NO_SE_QUITA });
 			expect(turnoPartido(sql)).toBe(1);
 		});
 	});
 
-	// Cero filas y la respuesta perdida: el `null` guardado no dice si se pudo. Sigue marcado: 409.
+	// La guarda no deja nada guardado para la clave: el DO que contesta sin recuento no cambia nada.
 	it("con un segundo tramo, contestado por el DO sin recuento, da 409", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
 		await conHub("reintento-turno-partido-do", "sin-recuento", async (sql, env) => {
 			conSegundoTramo(sql);
-			const r = await pedir("/v1/login/turno-partido", QUITAR, env, "op-reintento-turno-partido-do");
-			expect(r.status).toBe(409);
+			const r = await pedir(FICHAR, QUITAR, env, "op-reintento-turno-partido-do");
+			expect(r).toEqual({ status: 409, json: NO_SE_QUITA });
 			expect(turnoPartido(sql)).toBe(1);
 		});
 	});
 
 	it("con un segundo tramo, reintentado con la misma clave tras perder la respuesta, contesta 409", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
 		await conHub("reintento-turno-partido-http", "respuesta-perdida", async (sql, env) => {
 			conSegundoTramo(sql);
 			const clave = "op-reintento-turno-partido-http";
-			expect((await pedir("/v1/login/turno-partido", QUITAR, env, clave)).status).toBe(500);
+			expect((await pedir(FICHAR, QUITAR, env, clave)).status).toBe(500);
 
-			const r = await pedir("/v1/login/turno-partido", QUITAR, env, clave);
-			expect(r.status).toBe(409);
+			const r = await pedir(FICHAR, QUITAR, env, clave);
+			expect(r).toEqual({ status: 409, json: NO_SE_QUITA });
 			expect(turnoPartido(sql)).toBe(1);
 		});
 	});
 
-	// Sin fecha, el día es «hoy» de quien pide. El reintento llega pasada la medianoche, con otra
-	// `X-Client-Now`: lo que se mira es el día que se escribió, el del primer intento, que el DO
-	// guardó con el resultado. Mirando el de hoy, contestaba al revés en los dos casos.
-	it("sin fecha, marcarlo y reintentar pasada la medianoche contesta ok (es el día de antes)", async () => {
+	// Sin fichaje en curso, el día es «hoy» de quien pide. El reintento llega pasada la medianoche,
+	// con otra `X-Client-Now`: lo que se contesta es el día que se escribió, el del primer intento,
+	// que el DO guardó con el resultado.
+	it("marcarlo y reintentar pasada la medianoche contesta el día de antes", async () => {
 		relojA("2026-11-12T00:00:00Z");
 		await conHub("reintento-turno-partido-medianoche", "respuesta-perdida", async (sql, env) => {
-			const MARCAR = { id_usuario: USUARIO, turno_partido: true };
 			const clave = "op-reintento-turno-partido-medianoche";
-			expect((await pedir("/v1/login/turno-partido", MARCAR, env, clave, ANTES_DE_MEDIANOCHE)).status).toBe(500);
+			expect((await pedir(FICHAR, MARCAR, env, clave, ANTES_DE_MEDIANOCHE)).status).toBe(500);
 			expect(turnoPartido(sql)).toBe(1);
 
-			const r = await pedir("/v1/login/turno-partido", MARCAR, env, clave, PASADA_MEDIANOCHE);
-			expect(r).toEqual({ status: 200, json: { ok: true } });
+			const r = await pedir(FICHAR, MARCAR, env, clave, PASADA_MEDIANOCHE);
+			expect(r.status).toBe(200);
+			expect(r.json).toMatchObject({ fecha: FECHA, turno_partido: 1 });
 			expect(turnoPartido(sql, "2026-11-12")).toBe(null);
 		});
 	});
 
-	it("sin fecha, con un segundo tramo, quitarlo y reintentar pasada la medianoche contesta 409", async () => {
+	it("con un segundo tramo, quitarlo y reintentar pasada la medianoche contesta 409", async () => {
 		relojA("2026-11-12T00:00:00Z");
 		await conHub("reintento-turno-partido-medianoche-409", "respuesta-perdida", async (sql, env) => {
 			conSegundoTramo(sql);
-			const QUITAR_HOY = { id_usuario: USUARIO, turno_partido: false };
 			const clave = "op-reintento-turno-partido-medianoche-409";
-			expect((await pedir("/v1/login/turno-partido", QUITAR_HOY, env, clave, ANTES_DE_MEDIANOCHE)).status).toBe(500);
+			expect((await pedir(FICHAR, QUITAR, env, clave, ANTES_DE_MEDIANOCHE)).status).toBe(500);
 
-			const r = await pedir("/v1/login/turno-partido", QUITAR_HOY, env, clave, PASADA_MEDIANOCHE);
-			expect(r.status).toBe(409);
+			const r = await pedir(FICHAR, QUITAR, env, clave, PASADA_MEDIANOCHE);
+			expect(r).toEqual({ status: 409, json: NO_SE_QUITA });
 			expect(turnoPartido(sql)).toBe(1);
 		});
 	});
 
-	// La pantalla ya no manda la fecha de lo que tenía a la vista: con un turno de noche en curso
-	// que empezó ayer, sin fecha, el día es el de esa jornada y no el de «hoy» de quien pide.
-	it("sin fecha y con una jornada de noche en curso, se marca en el día de esa jornada", async () => {
+	// Con un turno de noche en curso que empezó ayer, el día es el de esa jornada y no el de «hoy» de
+	// quien pide.
+	it("con una jornada de noche en curso, se marca en el día de esa jornada", async () => {
 		relojA("2026-11-12T00:00:00Z");
 		await conHub("turno-partido-jornada-en-curso", "respuesta", async (sql, env) => {
 			sql.exec(
@@ -283,11 +321,30 @@ describe("turno partido: con el recuento, si se sabe; si no, por el estado", () 
 				USUARIO,
 				FECHA,
 			);
-			const MARCAR = { id_usuario: USUARIO, turno_partido: true };
-			const r = await pedir("/v1/login/turno-partido", MARCAR, env, "op-turno-partido-en-curso", PASADA_MEDIANOCHE);
-			expect(r).toEqual({ status: 200, json: { ok: true } });
+			const r = await pedir(FICHAR, MARCAR, env, "op-turno-partido-en-curso", PASADA_MEDIANOCHE);
+			expect(r.status).toBe(200);
+			expect(r.json).toMatchObject({ fecha: FECHA, turno_partido: 1, jornada_anterior: true });
 			expect(turnoPartido(sql, FECHA)).toBe(1);
 			expect(turnoPartido(sql, "2026-11-12")).toBe(null);
+		});
+	});
+
+	it("sin fichaje ni casilla no hay nada que hacer: 400 con la frase de la Main, y no escribe", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
+		await conHub("turno-partido-nada", "respuesta", async (sql, env) => {
+			const r = await pedir(FICHAR, { id_usuario: USUARIO, pin: "" }, env, "op-turno-partido-nada");
+			expect(r.status).toBe(400);
+			expect(r.json.message).toBe("Falta si es entrada o salida.");
+			expect(Number(sql.exec("SELECT COUNT(*) AS n FROM Fichaje_Dia;").one().n)).toBe(0);
+		});
+	});
+
+	it("la ruta aparte del turno partido ya no existe", async () => {
+		relojA(`${FECHA}T13:00:00Z`);
+		await conHub("turno-partido-sin-ruta", "respuesta", async (sql, env) => {
+			const r = await pedir("/v1/login/turno-partido", { id_usuario: USUARIO, turno_partido: true }, env, "op-turno-partido-sin-ruta");
+			expect(r.status).toBe(404);
+			expect(Number(sql.exec("SELECT COUNT(*) AS n FROM Fichaje_Dia;").one().n)).toBe(0);
 		});
 	});
 });
@@ -418,8 +475,7 @@ describe("horarios: con el recuento, si se sabe; si no, por el estado", () => {
 	});
 });
 
-describe("turno partido sin fecha: el día es el de la X-Client-Now", () => {
-	const SIN_FECHA = { id_usuario: USUARIO, turno_partido: true };
+describe("turno partido sin fichaje: el día es el de la X-Client-Now", () => {
 	// El rechazo, con el mismo sobre que cuando lo daba el DO (`missing_client_now`, SYNC-04): la
 	// ruta lanza el mismo `HubError` que `applyViaHub` reconstruye del suyo.
 	const RECHAZO = cuerpoDeErrorConStatus(new HubError("missing_client_now", 400));
@@ -433,7 +489,7 @@ describe("turno partido sin fecha: el día es el de la X-Client-Now", () => {
 		it(`${caso}, contesta 400 missing_client_now y no escribe`, async () => {
 			relojA("2027-03-15T10:00:00Z");
 			await conHub(`turno-partido-sin-hora-${caso.length}`, "respuesta", async (sql, env) => {
-				const r = await pedir("/v1/login/turno-partido", SIN_FECHA, env, `op-turno-partido-sin-hora-${caso.length}`, ahora);
+				const r = await pedir(FICHAR, MARCAR, env, `op-turno-partido-sin-hora-${caso.length}`, ahora);
 				expect(r).toEqual({ status: 400, json: RECHAZO });
 				expect(filas(sql)).toBe(0);
 			});
@@ -444,8 +500,9 @@ describe("turno partido sin fecha: el día es el de la X-Client-Now", () => {
 		// Un día que no puede ser el del reloj de la base de la prueba.
 		relojA("2027-03-15T10:00:00Z");
 		await conHub("turno-partido-con-hora", "respuesta", async (sql, env) => {
-			const r = await pedir("/v1/login/turno-partido", SIN_FECHA, env, "op-turno-partido-con-hora", "2027-03-15 10:00:00");
-			expect(r).toEqual({ status: 200, json: { ok: true } });
+			const r = await pedir(FICHAR, MARCAR, env, "op-turno-partido-con-hora", "2027-03-15 10:00:00");
+			expect(r.status).toBe(200);
+			expect(r.json).toMatchObject({ fecha: "2027-03-15", turno_partido: 1 });
 			expect(turnoPartido(sql, "2027-03-15")).toBe(1);
 			expect(filas(sql)).toBe(1);
 		});

@@ -24,6 +24,7 @@ import { centralDePrueba, negocioEnLaCentral } from "./helpers/central";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { enElHub } from "./helpers/hub";
 import { ensureEd25519Sha512 } from "./helpers/ed25519";
+import { ficharEntrada } from "./helpers/negocioFirmado";
 import { clienteLocal } from "../src/durableObjects/tenantHub.sqlite";
 import type { Env } from "../src/env";
 import type { Base } from "../src/lib/sql";
@@ -35,6 +36,9 @@ import { MENSAJES } from "../src/lib/errorCodes";
 
 // El router va suelto, con sus dobles: la ruta corre aquí, sin el viaje al TenantHub.
 vi.mock("../src/lib/enElHub", () => import("./helpers/rutaSuelta"));
+// SEC-SESION: sin TenantHub no hay dónde abrir la sesión personal; el doble la «abre» (lo de verdad,
+// en `sesionPersonal.test.ts`).
+vi.mock("../src/middleware/sesionPersonal", () => import("./helpers/sesionSuelta"));
 
 /** La base del negocio del caso en curso; la lee el `tenantQuery` sustituido. */
 let baseDelNegocio: Base | null = null;
@@ -213,6 +217,8 @@ describe("AUD-24 · con el setup pendiente en la nube, la Handy no entra ni fich
 				await hashPin(PIN_ELEGIDO),
 				ADMIN,
 			);
+			// RI-83 (SEC-SESION): con el PIN bueno, entra si ha fichado hoy.
+			ficharEntrada(sql, ADMIN);
 
 			expect((await comoLaHandy("/login", { id_usuario: ADMIN, pin: PIN_DE_LA_SIEMBRA })).status).toBe(401);
 

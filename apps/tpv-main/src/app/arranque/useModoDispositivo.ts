@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toAppError } from "@tpv/client";
 import type { DeviceMode } from "@tpv/contracts";
 
+import { olvidarUsuariosDelLogin } from "../../features/login/usuariosDelLogin";
 import { queryClient } from "../../shared/lib/queryClient";
 import { limpiarCacheImagenes } from "../../shared/lib/imageUrl";
 import { useAuth } from "../../shared/stores/useAuth";
@@ -26,6 +27,9 @@ export function useModoDispositivo(opciones: { alElegir: () => Promise<void> }) 
 
 	// Al cambiar de modo (tpv ↔ handy) las URLs de imagen cambian (AppData vs el worker).
 	// Limpiamos el caché de React Query para que los datos se refresquen con el modo nuevo.
+	// SEC-SESION: y la lista de quién entra que recordaba el login. Volver al selector es el camino
+	// para restablecer el equipo y activarlo con la licencia de otro negocio: en la Main el vínculo de
+	// la Handy no cambia nunca, y sin esto el login enseñaba primero la plantilla del negocio de antes.
 	const modoAnteriorRef = useRef<ModeStateValue>("loading");
 	useEffect(() => {
 		const anterior = modoAnteriorRef.current;
@@ -33,6 +37,7 @@ export function useModoDispositivo(opciones: { alElegir: () => Promise<void> }) 
 		if (modo !== "loading" && anterior !== "loading" && anterior !== modo) {
 			queryClient.clear();
 			limpiarCacheImagenes();
+			olvidarUsuariosDelLogin();
 		}
 	}, [modo]);
 

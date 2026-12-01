@@ -84,6 +84,21 @@ pub fn validar_acceso_por_fichaje(
     Ok(())
 }
 
+/// SEC-SESION (9.8): lo que se ficha. `tipo` es `entrada` o `salida` (sin que importen las mayúsculas
+/// ni los espacios de alrededor) y se devuelve así; uno en blanco es no fichar, y entonces tiene que
+/// venir la casilla del turno partido, que puede ir sola. Igual en el worker (`punchSchema`); los
+/// casos, en `validacion_casos.json` (dominio `fichaje`).
+pub fn validar_fichaje(tipo: Option<&str>, turno_partido: Option<bool>) -> Result<Option<String>, String> {
+    let tipo = tipo.map(str::trim).filter(|t| !t.is_empty()).map(str::to_lowercase);
+    match &tipo {
+        Some(t) if t != "entrada" && t != "salida" => {
+            Err("Tipo inválido (usa 'entrada' o 'salida')".into())
+        }
+        None if turno_partido.is_none() => Err("Falta si es entrada o salida.".into()),
+        _ => Ok(tipo),
+    }
+}
+
 /// Una segunda parte registrada no puede ocultarse desmarcando la jornada partida.
 pub fn validar_cambio_turno_partido(partido: bool, hay_segunda_parte: bool) -> Result<(), String> {
     if !partido && hay_segunda_parte {

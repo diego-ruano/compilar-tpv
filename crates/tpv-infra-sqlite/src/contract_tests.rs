@@ -37,7 +37,6 @@ use tpv_application::ports::clientes::ClientesRepository;
 use tpv_application::ports::configuracion::ConfiguracionRepository;
 use tpv_application::ports::cuentas::CuentasRepository;
 use tpv_application::ports::inventario::InventarioRepository;
-use tpv_application::ports::login::LoginRepository;
 use tpv_application::ports::mesas::MesasRepository;
 use tpv_application::ports::notificaciones::{NotificacionesRepository, Notifier};
 use tpv_application::ports::pedidos_proveedor::PedidoProveedorRepository;
@@ -65,7 +64,6 @@ use crate::contract_comun::{cell_eq, cell_to_json, contract_dir, db_temporal, se
 use crate::cuentas::SqliteCuentasRepository;
 use crate::db::{Db, Reader};
 use crate::inventario::SqliteInventarioRepository;
-use crate::login::SqliteLoginRepository;
 use crate::mesas::SqliteMesasRepository;
 use crate::notificaciones::SqliteNotificacionesRepository;
 use crate::pedidos_proveedor::SqlitePedidoProveedorRepository;
@@ -415,10 +413,14 @@ casos_de_contrato! {
     notificaciones__marcar_leida_ajena,
     notificaciones__descartar_ajena,
     notificaciones__eliminar_restaurada,
-    login__set_turno_partido,
     login__punch_entrada,
     login__punch_salida,
     login__punch_salida_turno_noche,
+    login__punch_entrada_parte_2_con_partido,
+    login__punch_salida_sin_quitar_partido,
+    login__punch_quitar_partido_con_parte_2,
+    login__punch_quitar_partido_sin_fichaje,
+    login__punch_marcar_partido_turno_noche,
     horarios__copiar_semana,
     horarios__set_predeterminado_desde_semana,
     horarios__marcar_libre,
@@ -1005,21 +1007,17 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
         }
         "login.punch" => {
             // Se llama a `exec_punch` (el efecto) y no a `repo.punch`, que antes verifica el PIN:
-            // el PIN es autenticación, no forma parte del contrato de replicación.
+            // el PIN es autenticación, no forma parte del contrato de replicación. SEC-SESION (9.8):
+            // con el turno partido, que puede ir solo (sin `tipo`) y puede rechazarse.
             let conn = db.write().await;
-            crate::login::exec_punch(&conn, &s(&e["id_usuario"]), &s(&e["tipo"]))
-                .await
-                .expect("fichaje");
-        }
-        "login.set_turno_partido" => {
-            let repo = SqliteLoginRepository::new(db.clone());
-            repo.set_turno_partido(
+            let r = crate::login::exec_punch(
+                &conn,
                 &s(&e["id_usuario"]),
-                opt_str(&e["fecha"]),
-                e["turno_partido"].as_bool().unwrap(),
+                opt_str(&e["tipo"]).as_deref(),
+                e["turno_partido"].as_bool(),
             )
-            .await
-            .expect("set turno partido");
+            .await;
+            como_espera_el_caso(e, r);
         }
         "horarios.copiar_semana" => {
             let repo = SqliteTrabajadoresRepository::new(db.clone());

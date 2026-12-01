@@ -456,7 +456,8 @@ export async function predeterminadoDesdeSemanaItems(
 		);
 }
 
-// RI-70: consulta de configuración para el gate nativo de la Handy; no autentica a la persona.
+// RI-70: consulta de configuración para el gate nativo de la Handy. SEC-SESION: la ruta la pide para la
+// persona de la sesión personal (`GET /v1/trabajadores/permisos`), nunca para un id que llegue de fuera.
 //
 // Un usuario que ya no está activo no tiene permisos, y se dice (`usuario_inactivo`, con el mismo
 // texto que la Main): la pantalla cierra la sesión en vez de quedarse en un «no tienes permiso».

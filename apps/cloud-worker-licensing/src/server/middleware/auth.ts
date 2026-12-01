@@ -19,7 +19,11 @@ export type AuthClaims = ClaimsSesion;
 // alta: es el que viaja al TenantHub con la identidad (`lib/enElHub.ts`) para que los vetos de rol
 // que corren dentro no vuelvan a la base central. Vive lo que la entrada, ni un segundo más: una
 // baja se nota en los dos a la vez, y lo que no es un dispositivo vivo con su clave no se guarda.
-type DeviceCacheEntry = { pubB64: string; rol: string; expiresAtMs: number };
+//
+// SEC-SESION: y hasta cuándo trabaja la Handy (`enlace_hasta_ms`), que sí cambia al volver a
+// vincularla. Por eso un enlace vencido no se da por bueno con lo guardado: quien va a rechazar por
+// él relee la fila sin la caché (`releerDevice`, desde `middleware/enlace.ts`) y la deja al día.
+type DeviceCacheEntry = { pubB64: string; rol: string; enlaceHastaMs: number | null; expiresAtMs: number };
 const devicePubkeyCache = new Map<string, DeviceCacheEntry>();
 const DEVICE_CACHE_TTL_MS = 60_000;
 
@@ -50,7 +54,7 @@ export async function verifyJwt(env: any, req: Request): Promise<{ token: string
  * ramificar: la sync deja de reintentar en bucle y la UI enseña un texto que se entiende.
  */
 type EstadoDevice =
-	| { ok: true; pubB64: string; rol: string }
+	| { ok: true; pubB64: string; rol: string; enlaceHastaMs: number | null }
 	| { ok: false; error: "device_not_registered" | "device_revoked" | "device_pubkey_not_registered" };
 
 async function resolverDevice(
@@ -60,8 +64,24 @@ async function resolverDevice(
 ): Promise<EstadoDevice> {
 	const key = deviceCacheKey(tenantId, deviceId);
 	const hit = devicePubkeyCache.get(key);
-	if (hit && hit.expiresAtMs > Date.now()) return { ok: true, pubB64: hit.pubB64, rol: hit.rol };
+	if (hit && hit.expiresAtMs > Date.now()) {
+		return { ok: true, pubB64: hit.pubB64, rol: hit.rol, enlaceHastaMs: hit.enlaceHastaMs };
+	}
+	return releerDevice(dbCentral, tenantId, deviceId);
+}
 
+/**
+ * SEC-SESION · Lo mismo que `resolverDevice`, pero de la fila de la base central sin mirar la caché,
+ * que queda al día con lo leído. Es lo que hace quien va a rechazar a una Handy por el enlace vencido
+ * (`middleware/enlace.ts`): una que se acaba de volver a vincular tiene que trabajar ya, no al cabo del
+ * minuto que vive la entrada guardada.
+ */
+export async function releerDevice(
+	dbCentral: Base,
+	tenantId: string,
+	deviceId: string,
+): Promise<EstadoDevice> {
+	const key = deviceCacheKey(tenantId, deviceId);
 	const fila = await cargarDevice(dbCentral, tenantId, deviceId);
 
 	// Nada de esto se cachea: si el dispositivo se registra, se readmite o le llega su
@@ -82,8 +102,9 @@ async function resolverDevice(
 	}
 
 	const rol = normalizarRol(fila.role);
-	devicePubkeyCache.set(key, { pubB64, rol, expiresAtMs: Date.now() + DEVICE_CACHE_TTL_MS });
-	return { ok: true, pubB64, rol };
+	const enlaceHastaMs = fila.enlace_hasta_ms;
+	devicePubkeyCache.set(key, { pubB64, rol, enlaceHastaMs, expiresAtMs: Date.now() + DEVICE_CACHE_TTL_MS });
+	return { ok: true, pubB64, rol, enlaceHastaMs };
 }
 
 /**
@@ -103,7 +124,8 @@ async function resolverDevice(
  * ⚠️ El formato debe ser idéntico al de `sign_device_proof` (`tpv-infra-licensing/src/device.rs`).
  *
  * Devuelve el rol de la fila del dispositivo (`tpv` | `handy`, normalizado), que sale de la misma
- * consulta que su clave pública: quien autentica ya lo tiene y no hace falta volver a por él.
+ * consulta que su clave pública: quien autentica ya lo tiene y no hace falta volver a por él. Y,
+ * de la misma fila, hasta cuándo trabaja si es una Handy (SEC-SESION, `enlace_hasta_ms`).
  *
  * Lo que no vale lanza `RechazoDeAutenticacion`; un fallo al leer el dispositivo en la base central
  * sale tal cual, que no es un rechazo.
@@ -114,7 +136,7 @@ export async function verifyDeviceProofOrThrow(
 	claims: { tenantId: string; deviceId: string },
 	bearerToken: string,
 	rawBody: Uint8Array
-): Promise<{ rol: string }> {
+): Promise<{ rol: string; enlaceHastaMs: number | null }> {
 	const tsStr = (req.headers.get("X-Device-Ts") || "").trim();
 	const sigCabecera = req.headers.get("X-Device-Sig") || "";
 	// AUD-33: una firma son 88 caracteres. Más larga se rechaza antes de tocarla y de leer la base.
@@ -153,5 +175,5 @@ export async function verifyDeviceProofOrThrow(
 		// error de la cripto llegan indistinguibles al log).
 		throw new RechazoDeAutenticacion(`verify_failed: ${String(e?.message || e)}`, { cause: e });
 	}
-	return { rol: dev.rol };
+	return { rol: dev.rol, enlaceHastaMs: dev.enlaceHastaMs };
 }
