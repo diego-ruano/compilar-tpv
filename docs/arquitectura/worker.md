@@ -573,7 +573,7 @@ llamada escribe después) y `test/elHubPuedeHibernar.test.ts`.
   `pnpm --filter tpv-api exec vitest run test/centralEsquema.test.ts -u`, y se revisa junto al de la
   migración.
 - **Lo que la central de producción ya tiene aplicado no cambia**: el mismo test lleva escrito a mano
-  el hash de cada una de esas migraciones (`APLICADAS`, hoy la 0001 y la 0002), el que el runner guarda en
+  el hash de cada una de esas migraciones (`APLICADAS`, hoy de la 0001 a la 0003), el que el runner guarda en
   `_migrations`, y lo compara con el que da. Cambiar una, aunque sea un comentario o un espacio que no
   llegan a la foto, lo hace fallar, y `-u` no lo toca. Una migración nueva se añade ahí en el mismo
   despliegue en que se aplica en producción.

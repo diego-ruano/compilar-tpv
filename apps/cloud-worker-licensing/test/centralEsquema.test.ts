@@ -161,6 +161,7 @@ describe("lo que la base central tiene que tener", () => {
 const APLICADAS: Readonly<Record<string, string>> = {
 	"0001_inicial.sql": "ccc5a3b4868fcd6c3328833ca9ece143cd09ae6eac0fd6f7e1becf6b6ec8cf7e",
 	"0002_avisos_enviando.sql": "42a152566b7b14116ae7b7641b09dffcf468242a261f3de865b0c2bfa64395aa",
+	"0003_enlace_handy.sql": "1f5b663d029fb7b948e89fc2ca1ebcddee13b5cde025f0a2814705c9d31f747f",
 };
 
 describe("las migraciones aplicadas no cambian", () => {
