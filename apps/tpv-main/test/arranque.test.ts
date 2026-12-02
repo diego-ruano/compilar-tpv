@@ -15,7 +15,7 @@ import type { LicenseGateResult, LicenseLocalState } from "@tpv/contracts";
 
 import { activacionCompleta, estadoDelFormulario, FORMULARIO_VACIO } from "../src/app/arranque/activacion";
 import { codigoParaVincular, leerCodigoDeVinculacion } from "../src/app/arranque/emparejamiento";
-import { horaLocal, PREAVISO_ENLACE_MS, textoAvisoEnlace } from "../src/app/arranque/enlaceHandy";
+import { ahoraEnLaNube, horaLocal, PREAVISO_ENLACE_MS, textoAvisoEnlace } from "../src/app/arranque/enlaceHandy";
 import { decidirArranque, type EntradaArranque } from "../src/app/arranque/pantallaDeArranque";
 import { textoAvisoCaducidad, textoBloqueo, textoRechazoPrevio } from "../src/app/arranque/textosLicencia";
 import { correoValido } from "../src/shared/lib/correo";
@@ -285,6 +285,17 @@ describe("SEC-SESION · la banda que avisa de que se acaba el enlace de la Handy
 		expect(textoAvisoEnlace(hasta, hasta - 5 * min)).toBe(texto);
 		// Pasada la hora, lo mismo, hasta que la nube la rechace y salga la espera.
 		expect(textoAvisoEnlace(hasta, hasta + min)).toBe(texto);
+	});
+
+	it("el plazo se mira con la hora de la nube: un móvil con la hora mal puesta avisa a tiempo", () => {
+		// RELOJ-01: el desfase es lo que hay que sumarle a la hora del aparato para tener la de la nube.
+		expect(ahoraEnLaNube(hasta - 60 * min, 45 * min)).toBe(hasta - 15 * min);
+		expect(textoAvisoEnlace(hasta, ahoraEnLaNube(hasta - 60 * min, 45 * min))).toBe(texto);
+		expect(textoAvisoEnlace(hasta, ahoraEnLaNube(hasta - 20 * min, -120 * min))).toBeNull();
+		// Sin medida, la hora del aparato tal cual.
+		expect(ahoraEnLaNube(hasta, null)).toBe(hasta);
+		expect(ahoraEnLaNube(hasta, undefined)).toBe(hasta);
+		expect(ahoraEnLaNube(hasta, Number.NaN)).toBe(hasta);
 	});
 
 	it("la hora es la local del aparato, con dos cifras", () => {

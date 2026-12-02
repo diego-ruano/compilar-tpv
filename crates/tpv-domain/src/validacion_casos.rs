@@ -349,6 +349,22 @@ fn fichaje(e: &Value) -> Result<Value, String> {
     Ok(json!({ "tipo": tipo, "turno_partido": turno_partido }))
 }
 
+/// RI-28-AUD · El cuerpo de finalizar la asignación de otro: el destinatario. La tarea (del camino)
+/// y quien la finaliza (de la sesión) van fijos.
+fn finalizar_asignacion(e: &Value) -> Result<Value, String> {
+    let id_trabajador = texto(e, "id_trabajador");
+    let f = crate::tareas::validar_finalizacion("t1", &id_trabajador, "u1")?;
+    Ok(json!({ "id_trabajador": f.id_trabajador }))
+}
+
+/// SEC-SESION · Las horas del enlace con las que la Main crea un código de vinculación
+/// (`pair_create`): las de su ajuste, por `horas_enlace_validas`.
+fn codigo_vinculacion(e: &Value) -> Result<Value, String> {
+    let horas = e["horas_enlace"].as_i64().ok_or(crate::configuracion::MSG_HORAS_ENLACE)?;
+    let horas = crate::configuracion::horas_enlace_validas(horas)?;
+    Ok(json!({ "horas_enlace": horas }))
+}
+
 /// El validador de cada dominio de la tabla: devuelve los campos que normaliza, o el motivo del
 /// rechazo. Un dominio que no esté aquí hace fallar el test: no se queda sin comprobar en silencio.
 fn validar(dominio: &str, entrada: &Value) -> Result<Value, String> {
@@ -378,6 +394,8 @@ fn validar(dominio: &str, entrada: &Value) -> Result<Value, String> {
         "categoria" => categoria(entrada),
         "proveedor" => proveedor(entrada),
         "fichaje" => fichaje(entrada),
+        "finalizar_asignacion" => finalizar_asignacion(entrada),
+        "codigo_vinculacion" => codigo_vinculacion(entrada),
         otro => panic!("validacion_casos.json trae el dominio «{otro}» y este test no sabe validarlo"),
     }
 }

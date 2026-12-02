@@ -2,7 +2,9 @@
 
 Una Handy (tablet o móvil Android) no tiene licencia propia ni base local: se vincula a la Main de un
 negocio y trabaja contra la nube con un token. Vincularla es un código de 6 cifras que la Handy reclama
-y la Main aprueba.
+y la Main aprueba, y la deja trabajar unas horas ([el enlace](#el-enlace-para-trabajar)). Puede ser
+el móvil personal de un trabajador: es la misma aplicación, sin otro tipo de aparato, y no cuenta
+para la licencia.
 
 ## Piezas
 
@@ -22,7 +24,9 @@ y la Main aprueba.
 
 ## El flujo
 
-1. La Main crea un código (`/v1/pair/create`): 6 cifras, válido **10 minutos**. Lo enseña con su
+1. La Main crea un código (`/v1/pair/create`): 6 cifras, válido **10 minutos**, con las horas que
+   trabajará la Handy que se vincule con él (`{ "horas_enlace": n }`, su ajuste
+   `Horas_Enlace_Handy`, que la nube guarda en `pair_requests.horas_enlace`). Lo enseña con su
    secreto en un QR (`tpv://pair?code=…&secret=…`, `contenidoDelQr`). En la Handy, «Conecta este
    Handy» lo lee con la cámara («Escanear el QR», sólo en móvil), lo acepta pegado o acepta las seis
    cifras a mano; lo escaneado sigue el mismo camino que lo pegado. La cámara va detrás de la webview
@@ -36,9 +40,9 @@ y la Main aprueba.
 3. La Main ve la solicitud (`/pending`) y la aprueba o la rechaza.
 4. La Handy pregunta por el token (`/fetch-token`) firmando el reto con su clave y la acción
    `PAIR_FETCH`. **El dispositivo se da de alta en `devices` al recoger el token**, no al aprobar, y es
-   entonces cuando la Main recibe el aviso. **Gastar el reto, gastar el código y dar de alta la Handy
-   van juntos o no van** (EMPAREJAR-TOKEN): son una operación de la base central
-   (`recogerTokenDeLaHandy`, [worker.md](worker.md#las-operaciones)), y el token se firma antes, así
+   entonces cuando la Main recibe el aviso y empieza a contar su enlace. **Gastar el reto, gastar el
+   código y dar de alta la Handy van juntos o no van** (EMPAREJAR-TOKEN): son una operación de la base
+   central (`recogerTokenDeLaHandyConEnlace`, [worker.md](worker.md#las-operaciones)), y el token se firma antes, así
    que si algo falla no queda nada gastado y la siguiente consulta, con el mismo reto, lo recoge. Si lo
    que se pierde es la respuesta, la Handy, que ante un fallo de red sigue preguntando, vuelve a
    hacerlo con el reto que gastó el código y recibe **otro token del mismo alta**, sin escribir nada
@@ -134,11 +138,59 @@ revés.
   vincular es la vía de recuperación de una Handy revocada (o de una fila que se quedó sin clave), y
   lo aprueba el dueño. Activar una licencia no lo deja ni dentro del mismo negocio.
 - **Esa regla va también dentro de la sentencia del alta.** La comprobación se hace antes de la
-  operación que da el alta, fuera de su transacción, así que el upsert de `recogerTokenDeLaHandy`
+  operación que da el alta, fuera de su transacción, así que el upsert de `recogerTokenDeLaHandyConEnlace`
   sólo toca una fila que ya existe si es de este negocio o si su clave registrada es la presentada. Si
   no escribe, contesta `device_key_mismatch` y no entrega el token: de dos recogidas simultáneas del
   mismo `device_id` en negocios y con claves distintos entra una sola. A la que llega tarde no le
   queda nada gastado: su reto y su código siguen como estaban.
+
+## El enlace para trabajar
+
+Una Handy trabaja **N horas desde que se vincula**; pasado el plazo no trabaja, ni ficha, hasta que
+la vuelvan a vincular. Así un móvil que se va a casa con el trabajador no sigue siendo un terminal
+del bar.
+
+- **Cuántas horas**: `Business_Settings.Horas_Enlace_Handy`, de 1 a 720 y **8 por defecto**, en
+  Configuración → Vincular Handy (administrador; «Las horas del enlace van de 1 a 720.», con sus casos
+  en `validacion_casos.json`). La Main las manda al crear cada código, así que cambiarlas vale para
+  lo que se vincule a partir de entonces: las Handy ya vinculadas siguen con su plazo.
+- **Dónde está**: `devices.enlace_hasta_ms` en la base central (migración `0003_enlace_handy`). Lo
+  escribe el alta al recoger el token: ahora más las horas del código (sin ellas, 8). Volver a
+  vincular lo renueva, en el mismo `upsert`; volver a entregar el token de la misma alta
+  (`entregarOtraVez`), renovar el token (`/v1/license/refresh`) o el alta de la Main no lo tocan.
+  Una fila sin enlace no trabaja. La Main no tiene enlace: nada de esto se le mira.
+- **Cómo se renueva**: con el «Vincular Handy» de siempre, el código o el QR de la Main que aprueba
+  un administrador. En la Handy, «Vincular de nuevo» lleva a la vinculación sin borrar nada, y el
+  código nuevo sustituye al vínculo (`handy_set_token`); no hace falta desvincularla antes.
+- **Quién lo mira**, con el mismo criterio (`enlaceVigente`, `lib/deviceAuth.ts`):
+  - `tenantAuth` lo lee con la fila del dispositivo y su caché de un minuto, y las puertas de las
+    rutas se lo exigen a una Handy ([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)),
+    con o sin sesión personal, salvo al cerrar la sesión, a la telemetría y a los interruptores. Antes
+    de rechazar se relee la fila sin la caché (`middleware/enlace.ts`): una Handy recién vuelta a
+    vincular trabaja al momento. El emparejamiento y la renovación del token no lo miran;
+  - el login lo comprueba antes de mirar el PIN y sin gastar un intento, y le devuelve a la Handy
+    hasta cuándo trabaja (`LoginOk.enlace_hasta_ms`), leído sin la caché;
+  - el canje del ticket del socket no da ticket a una Handy sin enlace, y le pasa el plazo al
+    `TenantHub` (`x-enlace-hasta-ms`), que lo guarda en el attachment del socket. A un socket cuyo
+    enlace ha vencido no se le manda nada: al ir a mandarle algo se cierra (4004 `enlace_caducado`),
+    y la reconexión ya no recibe ticket.
+- **El rechazo** es 403 `enlace_caducado` («Este aparato tiene que volver a vincularse en la Main
+  para trabajar.»), nunca un 401: el aparato vale, y renovar su token no arregla nada.
+- **Lo que enseña la Handy**: desde media hora antes, una banda encima de todo, también del login:
+  «Esta Handy deja de trabajar a las HH:MM. Pide en la Main que la vuelvan a vincular.»
+  (`AvisoEnlace.tsx`, `enlaceHandy.ts`). El plazo es una hora de la nube: la media hora se cuenta con
+  la hora del aparato corregida por el desfase que mide RELOJ-01 (`reloj_desfase`, el de
+  `AvisoReloj`), porque un móvil personal puede llevar la hora mal puesta. Con el plazo vencido, la
+  primera respuesta `enlace_caducado` (de cualquier petición, con sesión o sin ella, también del
+  ticket del socket y de la cola de imágenes, que van por `tpv-infra-licensing` y avisan al shell con
+  `si_caduco_el_enlace`) cierra la sesión, corta el socket y pasa la
+  presencia a «rechazada por el enlace»: la espera (`HandyEsperandoMain`) lo dice, con «Vincular de
+  nuevo» como acción principal, a pantalla entera o encima de lo que estaba abierto. Una respuesta
+  tardía de antes de volver a vincularla no rechaza el vínculo nuevo. La cola de imágenes no aparta
+  lo que la nube le rechaza así: lo conserva y lo vuelve a intentar.
+
+Lo cubren `test/enlaceDeLaHandy.test.ts`, `test/socketDeLaHandy.test.ts` y
+`test/sesionPersonal.test.ts` en el worker, y `presencia_handy.rs` y `socket_handy.rs` en Rust.
 
 ## El token de la Handy
 
@@ -159,7 +211,7 @@ revés.
 
 Sin ticket del WebSocket, un corte de red y un rechazo se ven igual; se distinguen por el código
 (`presencia_handy.rs::rechazar`: `license_expired`, `license_not_found`,
-`device_revoked`):
+`device_revoked` y `enlace_caducado`):
 
 - Un rechazo **se pinta, no se gira**: `useMainPresence.rechazo` separa «no hay Main» (una espera que
   acaba sola) de «la nube no te deja entrar», y `HandyEsperandoMain` dice cuál es y qué hacer.

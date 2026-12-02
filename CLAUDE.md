@@ -63,8 +63,8 @@ scripts/                         generate-types, check-migration-registry, check
 | Cuentas, el cierre de caja, anular un cobro | [caja.md](docs/arquitectura/caja.md) |
 | El ticket o la impresora | [tickets.md](docs/arquitectura/tickets.md) |
 | La licencia, Stripe, la administración | [licencias.md](docs/arquitectura/licencias.md) |
-| Emparejar una Handy o su token | [emparejamiento.md](docs/arquitectura/emparejamiento.md) |
-| Un gate de permisos, la sesión, el PIN, la CSP, el `fs` de la webview | [permisos.md](docs/arquitectura/permisos.md) |
+| Emparejar una Handy, su token o su enlace para trabajar | [emparejamiento.md](docs/arquitectura/emparejamiento.md) |
+| Un gate de permisos, la sesión (también la personal de la Handy en la nube y la puerta de una ruta), el PIN, la CSP, el `fs` de la webview | [permisos.md](docs/arquitectura/permisos.md) |
 | Una ruta del worker, la base central, el cron | [worker.md](docs/arquitectura/worker.md) |
 | Las copias de la base central, restaurarla, volver a un instante, `pnpm central:*` | [restaurar-la-central.md](docs/guias/restaurar-la-central.md) |
 | Un job o un interruptor remoto | [jobs-e-interruptores.md](docs/arquitectura/jobs-e-interruptores.md) |
@@ -225,6 +225,16 @@ node scripts/carga/carga.mjs --nube   # el mismo contra el worker desplegado (do
   administración, filtro por IP). **Un `*.routes.ts` no resuelve roles.**
 - **Toda ruta autenticada pasa por `tenantAuth`** (que comprueba también la licencia). Tenant y dispositivo
   salen del token.
+- **Y declara su puerta**, una sola, en su cadena o en el `use("*")` de su router y delante de
+  `cuerpo()`: `conSesion()`, `conPermiso(codigo)`, `soloAdministrador()`, `sinSesion(motivo)`,
+  `conSesionFueraDelHub(…)` o un veto `soloLaMain…`. La puerta es el gate del comando de Rust que usa
+  la ruta; `sinSesion` sólo para lo que la Handy pide antes de entrar o sin nadie dentro
+  ([permisos.md](docs/arquitectura/permisos.md#la-sesión-personal-en-la-nube-sec-sesion)).
+- **Quién escribe, y de quién es «lo mío», sale de `actor(c)`** (la sesión personal de la Handy),
+  nunca del cuerpo, la query ni el camino. Un id de actor que llegue se ignora.
+- **La sesión y el permiso se vuelven a mirar dentro del lote**: una escritura con persona va por
+  `apply`, que antepone sus guardas. Lo que decide con los permisos de la persona según lo que llega
+  va en `exigirAdemas` o en un paso `guard` del comando, no en una lectura antes de `apply`.
 - **Una ruta que lee o escribe la base del negocio lleva `alHub` justo detrás de `tenantAuth`** y se
   ejecuta dentro del `TenantHub` (`lib/enElHub.ts`): fuera, `tenantQuery` y los volcados lanzan. Las
   rutas de la Main que se quedan en el Worker vetan con `soloLaMainVigente`, no con `soloLaMain`.
@@ -268,7 +278,12 @@ node scripts/carga/carga.mjs --nube   # el mismo contra el worker desplegado (do
 ### Permisos ([permisos.md](docs/arquitectura/permisos.md))
 
 - **El rol y el usuario salen de la sesión del backend, nunca de los argumentos.** Lo que se firma en una
-  fila (quién cobra, cierra, anula, abre el cajón) también.
+  fila (quién cobra, cierra, anula, abre el cajón, abre una comanda, añade una línea, finaliza una
+  tarea) también. En la Handy, la nube los saca de su sesión personal: un gate nuevo en un comando
+  que la Handy manda a la nube lleva la misma puerta en la ruta del worker.
+- **El token de la sesión personal no sale de Rust**: ni en un DTO ni a la webview. Un rechazo de la
+  sesión o del enlace es 403 (`sesion_caducada`, `enlace_caducado`) y se ramifica por su `code`; el
+  401 es del aparato.
 - **La lista de gates es corta a propósito**: antes de añadir uno, «¿lo hace alguien a mitad de servicio?».
 - ⚠️ **`commands/recovery.rs` y la recuperación del PIN no pueden exigir sesión, nunca** (y lo de recovery
   tolera `state.db == None`). Lo alcanzable antes del login no exige sesión; para lo alcanzable por los dos
@@ -350,7 +365,9 @@ Varias reglas de este fichero tienen un test que **lee el fuente** y falla si al
 lo que hay que revisar es el cambio, no el test:
 
 - `lib.rs::tests_exenciones_del_gate` (recuperación sin sesión, cobrador de la sesión, comandos retirados,
-  `fs` de la webview, ningún interruptor en el cobro).
+  `fs` de la webview, ningún interruptor en el cobro; `atribuciones_de_servicio_salen_de_la_sesion`:
+  quién abre, añade, cocina o finaliza sale de la sesión; `finalizar_la_de_otro_pide_gestionar_las_tareas`:
+  el gate de `tareas_finalizar_asignacion` va antes de tocar el repositorio).
 - `migrations.rs::todas_las_columnas_de_dinero_llevan_su_check`, `db.rs::ninguna_columna_del_esquema_elige_su_hora`
   y el snapshot del esquema.
 - `estadisticas_diarias.rs::los_triggers_solo_apuntan_dias`: los triggers del resumen diario de las
@@ -365,6 +382,15 @@ lo que hay que revisar es el cambio, no el test:
   `mainDesplazadaRest` (`soloLaMain` sólo en routers con `alHub`), `objetosDelNegocio.node` y
   `sinDatosPersonalesEnLaQuery.node` (AUD-27); en la Handy, `tests_sin_datos_en_la_url`
   (`tpv-infra-http`).
+- De la sesión personal de la Handy (SEC-SESION), en el worker: `todaRutaDeclaraSuPuerta.node` (cada
+  ruta con `tenantAuth` lleva exactamente una puerta, detrás de `tenantAuth`, y la de persona detrás
+  de `alHub`; lo que no sabe leer lo da por malo), `todaRutaConSesionLaPide` (por la `app` entera, cada
+  ruta que pide persona contesta `sesion_caducada` a una Handy sin sesión), `sesionPersonal` (suplantación y revocación, por la `app` entera), `puertas.<dominio>` (cada ruta:
+  sin sesión, sin el permiso y con él, y un id de otro en el cuerpo actúa como la persona de la
+  sesión; `puertas.notificaciones` ata además cada aviso que crea una Handy al `exigir_permiso` del
+  comando de Rust que lo emite) y `socketDeLaHandy` (a una Handy nunca le llegan sentencias ni un
+  `Password_Hash`). En la Handy, `tests_actor_de_la_sesion` (`tpv-infra-http`: ningún adaptador
+  manda quién lo hace).
 - De la base central del worker: `centralOperaciones.node` (las operaciones y lo que importan son
   síncronos, y la central no llama a otro objeto), `objetosDelNegocio.node` (también `BaseCentral`, sólo
   por `centralDe`), `centralAnonimas` (cada ruta anónima que la lee tiene su filtro o su caché, y se
@@ -389,5 +415,8 @@ lo que hay que revisar es el cambio, no el test:
   `scrub_casos.json`, `horarios_casos.json`, `plano_reservas_casos.json` (la reserva de cada mesa,
   que depende de la hora), `busqueda_casos.json` (qué letras se pliegan al buscar),
   `verificacion_casos.json` (la forma canónica, el hash y los cubos del contraste), `nif_casos.json`,
-  `firma_activacion_casos.json` y `validacion_casos.json` (la validación de entrada y lo que dice al
-  rechazar, que los arneses de contrato no ven).
+  `firma_activacion_casos.json`, `permisos_catalogo.json` (el catálogo de capacidades con el que decide
+  la nube), `acceso_fichaje_casos.json` (RI-83: quién entra según lo que ha fichado),
+  `avisos_casos.json` (qué refrescar de un cambio, el aviso que recibe la Handy) y
+  `validacion_casos.json` (la validación de entrada y lo que dice al rechazar, que los arneses de
+  contrato no ven).

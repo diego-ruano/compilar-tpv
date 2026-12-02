@@ -9,7 +9,9 @@ lo verifica contra una clave pública fijada en el binario: un servidor falso, u
 un DNS envenenado no pueden fabricar una licencia válida.
 
 **1 licencia = 1 negocio (tenant) = 1 Main**, más todas las Handy que se emparejen, que no consumen
-licencia. Es además un invariante de la replicación: el `TenantHub` asume un único escritor por
+licencia. Una Handy puede ser el móvil personal de un trabajador: es la misma aplicación, no hay otro
+tipo de aparato, y no cambia ni la licencia ni el precio. Lo que la acota es su enlace para trabajar,
+unas horas desde que se vincula ([emparejamiento.md](emparejamiento.md#el-enlace-para-trabajar)). Es además un invariante de la replicación: el `TenantHub` asume un único escritor por
 tenant ([sincronizacion.md](sincronizacion.md)).
 
 > Límite honesto: el gate decide en el cliente. Quien controle la máquina y parchee el binario puede
@@ -29,7 +31,7 @@ tenant ([sincronizacion.md](sincronizacion.md)).
 | Compra | `…/domains/stripe/{stripe.routes,stripe.helpers}.ts` | Webhook: emitir, revertir, restaurar |
 | Administración | `…/domains/admin/admin.routes.ts` + `scripts/tpv-license.mjs` | Emitir, listar, reenviar, revocar, desrevocar, extender, acortar |
 | Almacén | `…/src/server/licenseStore.ts` | Las lecturas y las escrituras de una sentencia en la base central |
-| Operaciones | `…/src/server/central/operaciones/` | Lo que escribe en más de una sentencia, entero o nada, dentro del objeto `BaseCentral`: el canje (`canjearClave`), el traslado (`trasladarLicencia`), el cobro y su reversión (`emitirCobro`, `revertirCobro`), lo que la administración hace con una licencia y la recogida del token de una Handy (`recogerTokenDeLaHandy`) ([worker.md](worker.md#las-operaciones)) |
+| Operaciones | `…/src/server/central/operaciones/` | Lo que escribe en más de una sentencia, entero o nada, dentro del objeto `BaseCentral`: el canje (`canjearClave`), el traslado (`trasladarLicencia`), el cobro y su reversión (`emitirCobro`, `revertirCobro`), lo que la administración hace con una licencia y la recogida del token de una Handy, que le da su enlace para trabajar (`recogerTokenDeLaHandyConEnlace`) ([worker.md](worker.md#las-operaciones)) |
 | Cliente | `crates/tpv-infra-licensing/src/{lib,device,reloj,secret_store,field_crypto}.rs` | Llamadas al worker, verificación de la firma, identidad del dispositivo, hora de la nube, secretos, cifrado de PII |
 | Política del gate | `crates/tpv-domain/src/licensing.rs` | Veredicto, gracia sin conexión, mensaje canónico. Puro |
 | Casos de uso | `tpv-application/src/use_cases/licensing.rs` | `gate` (con avisos) y la comprobación manual |

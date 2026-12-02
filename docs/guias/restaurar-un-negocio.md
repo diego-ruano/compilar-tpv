@@ -42,7 +42,8 @@ pnpm negocio:instante -- --tenant <tenantId> --instante 2026-11-20T10:30:00+01:0
     **sube su base entera** ([la subida completa](#la-subida-completa-de-la-main-do-subida)).
 - **`--motivo`**: queda en `admin_audit` con todo lo demás.
 
-Lo que pasa: se echa a la Main y a las Handy (reconectan solas), la base se cierra
+Lo que pasa: se echa a la Main y a las Handy (reconectan solas, pero quien trabajaba en una Handy
+vuelve a entrar con su PIN: se cierran todas las sesiones personales), la base se cierra
 (`tenant_db_restaurando`, que la Main trata como pasajero), el objeto se reinicia y vuelve, y el log de
 la réplica se abre por encima de todo lo que la nube había numerado. La respuesta trae el
 **marcador para deshacerlo**:

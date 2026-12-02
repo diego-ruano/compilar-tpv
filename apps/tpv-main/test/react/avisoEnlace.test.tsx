@@ -13,6 +13,10 @@ process.env.TZ = "Europe/Madrid";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+// RELOJ-01: el desfase que mide Rust. Por defecto, ninguno medido todavía.
+const reloj = vi.hoisted(() => ({ desfaseMs: null as number | null }));
+vi.mock("@tpv/client", () => ({ commands: { relojDesfase: async () => ({ desfaseMs: reloj.desfaseMs }) } }));
+
 import AvisoEnlace from "../../src/app/arranque/AvisoEnlace";
 import { apuntarEnlace, useEnlaceHandy } from "../../src/shared/stores/useEnlaceHandy";
 import { useMainPresence } from "../../src/shared/stores/useMainPresence";
@@ -30,6 +34,7 @@ beforeEach(() => {
 	useMode.setState({ mode: "handy" });
 	useMainPresence.setState({ generacion: 1, rechazo: null, mainOnline: true });
 	useEnlaceHandy.setState({ hastaMs: null, generacion: null });
+	reloj.desfaseMs = null;
 });
 
 afterEach(() => {
@@ -103,4 +108,30 @@ it("en la Main, o sin plazo, nunca", async () => {
 	});
 	await mirado(true);
 	expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("con el reloj del móvil atrasado, avisa media hora antes según la hora de la nube", async () => {
+	// El móvil va 45 minutos atrasado: cuando él marca las 20:00, en la nube son las 20:45 y al enlace
+	// le quedan quince minutos. Sin corregir, la banda no saldría hasta que el móvil marcase las 20:30,
+	// y la nube ya lo habría cortado a las 20:15 del móvil.
+	reloj.desfaseMs = 45 * MIN;
+	vi.setSystemTime(HASTA - 60 * MIN);
+	act(() => apuntarEnlace(HASTA));
+	render(<AvisoEnlace />);
+	await banda(TEXTO);
+});
+
+it("con el reloj del móvil adelantado, no avisa antes de tiempo", async () => {
+	// Dos horas adelantado: el móvil marca las 20:40, pero en la nube son las 18:40.
+	reloj.desfaseMs = -120 * MIN;
+	vi.setSystemTime(HASTA - 20 * MIN);
+	act(() => apuntarEnlace(HASTA));
+	render(<AvisoEnlace />);
+	await mirado(true);
+	// Que la medida ya ha llegado: un ciclo de microtareas más tarde sigue sin banda.
+	await act(async () => {});
+	expect(screen.queryByRole("status")).toBeNull();
+	// Pasan dos horas (en la nube y en el móvil): en la nube son las 20:40 y faltan veinte minutos.
+	act(() => vi.advanceTimersByTime(120 * MIN));
+	await banda(TEXTO);
 });

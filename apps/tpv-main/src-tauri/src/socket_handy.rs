@@ -248,6 +248,9 @@ pub(crate) fn arrancar(app: AppHandle) {
                         rechazo = p.rechazar(e.code());
                         if !rechazo { p.desconectar(inicio.elapsed().as_millis() as u64); }
                     });
+                    // SEC-SESION (9.14): el ticket no sale por `CloudClient`; con el enlace caducado,
+                    // el shell se entera igual (cierra la sesión y olvida la autorización).
+                    crate::si_caduco_el_enlace(&app, &e, Some(generacion)).await;
                     tracing::warn!(target: "tpv::handy", codigo = ?e.code(), "se interrumpió el socket de avisos");
                     if rechazo { espera = 300; }
                     else {

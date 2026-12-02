@@ -5,7 +5,7 @@ use tpv_contracts::tareas::{
     TareaAdminRow, TareaAsignadoRow, TareaIdArgs, TareaRow, TrabajadorUI, UpdateTareaInput,
 };
 use tpv_domain::notificaciones::{Destino, NuevaNotificacion, Severidad};
-use tpv_domain::tareas::{limpiar_opcional, normalizar_ids, requerido, TareaData};
+use tpv_domain::tareas::{limpiar_opcional, normalizar_ids, requerido, validar_finalizacion, TareaData};
 
 use crate::error::{AppError, AppResult};
 use crate::ports::notificaciones::Notifier;
@@ -269,30 +269,17 @@ pub async fn vaciar_papelera(repo: &dyn TareasRepository) -> AppResult<i64> {
     repo.vaciar_papelera().await
 }
 
-/// Lo que comparten finalizar la propia y la de otro: la tarea, el trabajador de la asignación y
-/// quien la finaliza (RI-28-AUD: el usuario de la sesión, que el comando saca del backend).
-fn validar_finalizar(id_tarea: &str, id_trabajador: &str, id_usuario_actor: &str) -> AppResult<()> {
-    if id_tarea.trim().is_empty() {
-        return Err(AppError::validation("Falta la tarea."));
-    }
-    if id_trabajador.trim().is_empty() {
-        return Err(AppError::validation("Falta el trabajador."));
-    }
-    if id_usuario_actor.trim().is_empty() {
-        return Err(AppError::validation("Falta quién la finaliza."));
-    }
-    Ok(())
-}
-
 /// Finalizar la asignación propia. `id_usuario_actor` (el usuario de la sesión) queda en
-/// `Finalizada_Por` (RI-28-AUD).
+/// `Finalizada_Por` (RI-28-AUD). La validación es la de finalizar la de otro
+/// ([`validar_finalizacion`], en el dominio); la tarea y el trabajador llegan al puerto como vienen.
 pub async fn marcar_finalizada(
     repo: &dyn TareasRepository,
     id_usuario_actor: &str,
     input: FinalizarTareaInput,
 ) -> AppResult<bool> {
-    validar_finalizar(&input.id_tarea, &input.id_trabajador, id_usuario_actor)?;
-    repo.marcar_finalizada(&input.id_tarea, &input.id_trabajador, id_usuario_actor.trim())
+    let f = validar_finalizacion(&input.id_tarea, &input.id_trabajador, id_usuario_actor)
+        .map_err(AppError::validation)?;
+    repo.marcar_finalizada(&input.id_tarea, &input.id_trabajador, f.id_usuario_actor)
         .await
 }
 
@@ -303,9 +290,11 @@ pub async fn finalizar_asignacion(
     id_usuario_actor: &str,
     input: FinalizarAsignacionInput,
 ) -> AppResult<bool> {
-    validar_finalizar(&input.id_tarea, &input.id_trabajador, id_usuario_actor)?;
-    repo.finalizar_asignacion(input.id_tarea.trim(), input.id_trabajador.trim(), id_usuario_actor.trim())
-        .await
+    // Lo que se rechaza y con qué frase lo fija `validacion_casos.json` (dominio
+    // `finalizar_asignacion`), que lee también el worker.
+    let f = validar_finalizacion(&input.id_tarea, &input.id_trabajador, id_usuario_actor)
+        .map_err(AppError::validation)?;
+    repo.finalizar_asignacion(f.id_tarea, f.id_trabajador, f.id_usuario_actor).await
 }
 
 #[cfg(test)]

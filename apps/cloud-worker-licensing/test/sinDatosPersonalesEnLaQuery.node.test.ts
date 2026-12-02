@@ -35,8 +35,16 @@ import { describe, expect, it } from "vitest";
 import * as z from "zod";
 
 import { RUTA_DE_IMAGEN } from "../src/domains/images/rutaDeImagen";
+import {
+	esReferencia,
+	esTexto,
+	leerFichero,
+	sinEnvoltorio,
+	sinPrefijo,
+	type Fuentes,
+	type Importado,
+} from "./helpers/fuenteDeLosRouters";
 
-type Fuentes = Record<string, string>;
 type Modulos = Record<string, Record<string, unknown>>;
 type Hallazgo = { donde: string; nombre: string };
 
@@ -66,9 +74,6 @@ type Analisis = {
 	/** Las claves de `URL_AJENAS` que han hecho falta. */
 	ajenas: Set<string>;
 };
-
-/** `../src/domains/x/y.ts` → `domains/x/y.ts`. */
-const sinPrefijo = (fichero: string) => fichero.replace("../src/", "");
 
 /** Todo el worker. */
 const todoElWorker: Fuentes = Object.fromEntries(
@@ -216,43 +221,9 @@ const CON_CAMINO = new Set(["get", "post", "put", "patch", "delete", "options", 
 /** Los que registran de una forma que el barrido no lee. */
 const SIN_LEER = new Set(["on", "mount"]);
 
-/** `./x.schemas` visto desde `domains/y/y.routes.ts` → `domains/y/x.schemas.ts`. */
-function moduloDe(desde: string, especificador: string): string {
-	if (!especificador.startsWith(".")) return especificador;
-	const partes = desde.split("/").slice(0, -1);
-	for (const p of especificador.split("/")) {
-		if (p === "..") partes.pop();
-		else if (p !== ".") partes.push(p);
-	}
-	return `${partes.join("/")}.ts`;
-}
-
-function sinEnvoltorio(e: ts.Expression): ts.Expression {
-	while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) {
-		e = e.expression;
-	}
-	return e;
-}
-
-const esTexto = (e: ts.Node | undefined): e is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral =>
-	e !== undefined && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e));
-
 /** `c.req`, o un `req` suelto (desestructurado de la petición). */
 const esPeticion = (e: ts.Expression): boolean =>
 	(ts.isPropertyAccessExpression(e) && e.name.text === "req") || (ts.isIdentifier(e) && e.text === "req");
-
-/** Un identificador que nombra algo, no el nombre de una propiedad ni el de lo que se declara. */
-function esReferencia(id: ts.Identifier): boolean {
-	const p = id.parent;
-	if (ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || ts.isExportSpecifier(p)) return false;
-	if (ts.isPropertyAccessExpression(p) && p.name === id) return false;
-	if ((ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === id) return false;
-	if (ts.isBindingElement(p) && p.propertyName === id) return false;
-	if ((ts.isVariableDeclaration(p) || ts.isFunctionDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) && p.name === id) {
-		return false;
-	}
-	return true;
-}
 
 /**
  * Las claves del objeto que valida un schema, tenga o no un `transform` detrás. `null` si no es un
@@ -271,74 +242,14 @@ function clavesDe(schema: any): string[] | null {
 	return null;
 }
 
-type Importado = { modulo: string; importado: string };
-
 /** Lee lo que todos los ficheros ponen en la URL y lo que registran como rutas. */
 function analizar(proyecto: Fuentes, schemas: Modulos): Analisis {
 	const a: Analisis = { query: [], camino: [], comodines: [], registros: [], ilegibles: [], ajenas: new Set() };
 
 	for (const [fichero, texto] of Object.entries(proyecto)) {
-		const sf = ts.createSourceFile(fichero, texto, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-		const trozo = (n: ts.Node) => n.getText(sf).replace(/\s+/g, " ").slice(0, 80);
+		// Lo que importa, sus routers y cómo seguir sus nombres: `helpers/fuenteDeLosRouters.ts`.
+		const { sf, importados, routers, refiereA, nombreImportado, routerDe, trozo } = leerFichero(fichero, texto);
 		const raro = (motivo: string, n: ts.Node) => a.ilegibles.push(`${fichero}: ${motivo} → ${trozo(n)}`);
-
-		// Lo que importa el fichero, por el nombre con el que lo usa.
-		const importados = new Map<string, Importado>();
-		for (const s of sf.statements) {
-			if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause) continue;
-			if (s.importClause.isTypeOnly) continue;
-			const modulo = moduloDe(fichero, s.moduleSpecifier.text);
-			const { name, namedBindings } = s.importClause;
-			if (name) importados.set(name.text, { modulo, importado: "default" });
-			if (namedBindings && ts.isNamespaceImport(namedBindings)) {
-				importados.set(namedBindings.name.text, { modulo, importado: "*" });
-			} else if (namedBindings) {
-				for (const e of namedBindings.elements) {
-					if (!e.isTypeOnly) importados.set(e.name.text, { modulo, importado: (e.propertyName ?? e.name).text });
-				}
-			}
-		}
-
-		/** `e` es `nombre` de `modulo`: importado con su nombre, con un alias o por su espacio. */
-		const refiereA = (e: ts.Expression, modulo: string, nombre: string): boolean => {
-			if (ts.isIdentifier(e)) {
-				const o = importados.get(e.text);
-				return o !== undefined && o.modulo === modulo && o.importado === nombre && esReferencia(e);
-			}
-			if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
-				const o = importados.get(e.expression.text);
-				return o !== undefined && o.modulo === modulo && o.importado === "*" && e.name.text === nombre;
-			}
-			return false;
-		};
-
-		/** El nombre con el que se exporta lo que se llama: `validar` importado como `consulta` es `consulta`. */
-		const nombreImportado = (e: ts.Expression): string | undefined => {
-			if (ts.isIdentifier(e)) return importados.get(e.text)?.importado ?? e.text;
-			if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
-				return importados.get(e.expression.text)?.importado === "*" ? e.name.text : undefined;
-			}
-			return undefined;
-		};
-
-		// Los routers del fichero: lo que se crea con `new Hono(…)`.
-		const esHono = (e: ts.Node) => ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "Hono";
-		const routers = new Set<string>();
-		const recogerRouters = (n: ts.Node) => {
-			if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && esHono(sinEnvoltorio(n.initializer))) {
-				routers.add(n.name.text);
-			}
-			ts.forEachChild(n, recogerRouters);
-		};
-		recogerRouters(sf);
-
-		/** El router en el que acaba una cadena `xRoutes.get(…).post(…)`, si acaba en uno. */
-		const routerDe = (e: ts.Expression): string | undefined => {
-			let r: ts.Expression = sinEnvoltorio(e);
-			while (ts.isCallExpression(r) || ts.isPropertyAccessExpression(r)) r = sinEnvoltorio(r.expression);
-			if (ts.isIdentifier(r) && routers.has(r.text)) return r.text;
-			return esHono(r) ? "new Hono()" : undefined;
-		};
 
 		/** Lo que se llama y se nombra dentro de unos argumentos. */
 		const contenido = (args: readonly ts.Expression[]) => {

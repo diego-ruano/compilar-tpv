@@ -16,7 +16,7 @@ del worker, que pasa cada consulta al `TenantHub` de su negocio; sin nube no ope
 ┌──────────────────────┐   REST /v1/<dominio>          │   (su SQLite)              │
 │ HANDY (sin base)     │── la ruta entera: RPC ───────►│ · ejecuta la ruta junto a  │
 │ lee y escribe        │   ejecutarRuta (un viaje)     │   su base                  │
-│                      │◄── change (WS) ───────────────│                            │
+│                      │◄── aviso (WS) ────────────────│                            │
 └──────────────────────┘                               └────────────────────────────┘
 ```
 
@@ -37,7 +37,7 @@ del worker, que pasa cada consulta al `TenantHub` de su negocio; sin nube no ope
 | Reservas web | `src-tauri/src/reservas_web.rs` · `tpv-application/src/use_cases/reservas_web_recogida.rs` | Lo que se reserva desde la web espera en la agenda del worker (`AgendaWeb`), no en la base del negocio. El motor pide recogerlo al conectar, al terminar una recuperación y cuando el `TenantHub` manda `{"type":"reservas_web"}`; la recogida va por REST en segundo plano y registra con el outbox ([plan](../estudios/reservas-web.md#54-recoger-las-reservas-web)) |
 | Socket de la Handy | `src-tauri/src/socket_handy.rs` · `tpv-application/src/use_cases/presencia_handy.rs` | Servicio nativo de presencia y avisos, independiente de React. La UI observa `handy:estado` y `handy:cambio` |
 | Transporte común | `tpv-infra-http/src/websocket.rs` · `tpv-application/src/use_cases/saludo_socket.rs` | TLS, latido, buffers y tiempos acotados; saludo firmado y rol confirmado. Main y Handy conservan casos de uso distintos |
-| Qué refrescar | `tpv-application/src/use_cases/avisos_nube.rs` · `src/shared/lib/syncStatements.ts` | Rust deriva tablas e IDs sin exponer SQL; React los traduce a sus cachés y al ticket abierto |
+| Qué refrescar | `tpv-application/src/use_cases/avisos_nube.rs` · `durableObjects/tenantHub.avisos.ts` · `src/shared/lib/syncStatements.ts` | Qué tablas y qué comandas toca un cambio, sin SQL: en la Main lo saca Rust de las sentencias que aplica; a la Handy se lo manda hecho el `TenantHub`, con la misma tabla de casos (`crates/tpv-domain/src/avisos_casos.json`). React lo traduce a sus cachés y al ticket abierto |
 | El DO | `apps/cloud-worker-licensing/src/durableObjects/tenantHub.ts` | Adaptador RPC y callbacks del runtime; motor interno en `tenantHub.motor.ts` |
 | …lo que llega por WS | `tenantHub.mensajes.ts` | Una rama por mensaje |
 | …el transporte | `tenantHub.rutas.ts`, `tenantHub.rpc.ts` | Upgrade WebSocket y contratos de aplicar, revocar y avisar |
@@ -69,7 +69,20 @@ su volcado se mantiene el bloqueo.
 Si la Handy ya ha trabajado con ese vínculo, el bloqueo se pone encima de la aplicación sin
 desmontarla (`inert`), y al volver la Main sigue lo que estaba abierto; al arrancar o al vincular de
 nuevo, es la pantalla entera (`app/arranque/pantallaDeArranque.ts`).
-Rechazos de licencia y revocación se distinguen de la red, con reintentos cada cinco minutos.
+Rechazos de licencia y revocación se distinguen de la red, con reintentos cada cinco minutos. El del
+enlace caducado también, y su salida es volver a vincularla
+([emparejamiento.md](emparejamiento.md#el-enlace-para-trabajar)).
+
+**El socket es del aparato, no de la persona, y no lleva datos del negocio.** Se abre con las
+credenciales del aparato, sin sesión personal. A una Handy, de cada cambio sólo le llega el aviso,
+`{"type":"change","aviso":{…}}`: qué tablas toca y qué comandas (`CambioReplicado`), calculado en el
+`TenantHub` (`tenantHub.avisos.ts`) con la misma tabla de casos que `avisos_nube::aviso` de Rust
+(`avisos_casos.json`). Nunca las sentencias, el SQL ni sus argumentos, que llevaban los clientes,
+los cobros y los `Password_Hash` de los PIN; venga el cambio de la Main, de otra Handy o de la
+redifusión de un reintento. Lo que lee lo pide después por REST, con su sesión personal y sus
+permisos. Lo que no es la Main (`tpv`) recibe el aviso: falla cerrado. Y un socket de una Handy cuyo
+enlace ha vencido no recibe nada: al ir a mandarle algo, el `TenantHub` lo cierra (4004
+`enlace_caducado`) y la reconexión ya no recibe ticket. Lo fija `test/socketDeLaHandy.test.ts`.
 
 Cada conexión confirmada tiene un contador nativo. Al volver a observarla, reconectar o terminar el
 volcado se releen consultas, ajustes y ticket abierto: la Handy no conserva ni reproduce SQL perdido.
@@ -539,9 +552,11 @@ de Axiom y, si no es carga ni un fallo pasajero, Sentry; si ha rechazado la cons
   acumulada de lo que ocupa cada cambio, y nunca deja la página vacía: un cambio que solo ya pasa
   viaja solo. La página cortada lleva el `nextSince` de su último cambio, como una completa, y la
   Main sigue hasta una vacía (`test/cambiosConTecho.test.ts`).
-- **Un `change` lleva lo que se lee**: `opId`, `seq` y `statements` (las sentencias ya resueltas). La
-  Main lee los tres (`replicacion.rs::cambio`); la Handy, las sentencias, de las que saca qué
-  refrescar (`presencia_handy.rs`). Ni el comando, ni quién lo mandó, ni su payload, ni su resultado.
+- **Un `change` lleva lo que se lee**: a la Main, `opId`, `seq` y `statements` (las sentencias ya
+  resueltas), que lee los tres (`replicacion.rs::cambio`); a una Handy, sólo el aviso de qué
+  refrescar (`aviso`, que lee `presencia_handy.rs`; las sentencias, si llegaran, no las lee), y
+  nada de datos del negocio ([arriba](#servicio-de-avisos-de-la-handy)). Ni el comando, ni quién lo
+  mandó, ni su payload, ni su resultado.
 - **Por el socket no hay más mensajes que los del protocolo**: el saludo (`connected`, `challenge`,
   `helloSigned`, `hello_ok`), lo que sube la Main (`apply_lote`, `recovery_ready`, los pasos de la
   subida completa `subida` y sus acuses), lo que baja (`change`) y los avisos
@@ -1304,14 +1319,16 @@ proveedor que otro equipo ya ha enviado o cancelado (`pedido_no_editable`, PED-H
 las líneas van juntas, y la Main lo rechaza igual), y fichar (TRA-INC-04, `login.commands.ts`): la entrada, con las cuatro
 frases de la Main en su orden y que la parte que eligió la ruta siga siendo la que toca; la salida,
 que la jornada que leyó la ruta siga sin salida, y si no la hay, «La salida ya está fichada.» cuando
-otro equipo acaba de fichar una (en la Main, lo mismo en `exec_punch`). La sentencia de la salida
+otro equipo acaba de fichar una (en la Main, lo mismo en `exec_punch`); y quitar la casilla del turno
+partido, que viaja en el mismo lote que el fichaje y delante de sus guardas, si ya hay una segunda
+parte registrada. La sentencia de la salida
 lleva también `Hora_Salida IS NULL`, en los dos lados, para que quien la aplique después no pise
 una salida que ya tenga. Lo prueba `test/guardasEnElLote.test.ts`, con una escritura
 que entra entre la lectura de la ruta y su lote.
 
 Una ruta cuya escritura decide una guarda no mira el resultado de `apply`. Las que todavía deciden
-por el recuento que tocó una sentencia condicional (la papelera de notificaciones, el turno partido,
-el guardado de un horario, enviar o cancelar un pedido a un proveedor) lo hacen con `decidirPorEstado` (`lib/rutas.ts`): en el reintento de una
+por el recuento que tocó una sentencia condicional (la papelera de notificaciones, el guardado de
+un horario, enviar o cancelar un pedido a un proveedor) lo hacen con `decidirPorEstado` (`lib/rutas.ts`): en el reintento de una
 operación ya aplicada el resultado guardado puede llegar sin el recuento (SYNC-10 lo afina después
 de aplicarla, si puede), y entonces se mira cómo ha quedado. Editar una ficha y quitar un producto
 decidían así o por una lectura que devolvía el lote, y en ese reintento
@@ -1322,8 +1339,7 @@ el reintento de uno que ya había entrado veía lo nuevo y contestaba `stock_cam
 No necesitan guarda lo que ya para la base con un índice único (una comanda abierta por mesa, un
 cierre por periodo, nombres de zona, mesa y producto), lo que cambia sólo al
 darse de alta (borrar una reserva web, que no se borra nunca), lo que la sentencia ya hace por sí
-misma con su condición (las altas puras, las notificaciones, el turno partido, el guardado de un
-horario, borrar un ticket, enviar o cancelar un pedido, que sólo toca un borrador), y lo que en una carrera no escribe nada distinto, sólo contesta otra
+misma con su condición (las altas puras, las notificaciones, el guardado de un horario, borrar un ticket, enviar o cancelar un pedido, que sólo toca un borrador), y lo que en una carrera no escribe nada distinto, sólo contesta otra
 cosa: finalizar una tarea que entretanto se le desasigna no toca ninguna fila.
 
 Lo que llega a la Main es la sentencia, que la Main aplica con sus datos: puede tener sin subir lo
@@ -1347,6 +1363,10 @@ resultado de la anterior quedó **incierto** (fallo de transporte, timeout o 5xx
 petición vuelve a salir con su clave y sus bytes durante 5 minutos, y el DO devuelve el resultado de
 la primera si se aplicó (RI-64). Así, el camarero que vuelve a pulsar tras un error no duplica la
 línea. Con una respuesta clara la clave se olvida, y pedir dos veces lo mismo son dos operaciones.
+Un rechazo de la sesión personal o del enlace (`sesion_caducada`, `enlace_caducado`) no es una
+respuesta clara: la escritura sigue incierta, como tras un 5xx. Y lo que identifica la petición
+incierta lleva el usuario de la credencial: lo que pide otra persona en la misma Handy no reutiliza
+la clave de la anterior.
 Una lectura que va por POST (`post_lectura`: lo que busca lleva datos de una persona o texto libre,
 AUD-27) no es una escritura: sale sin clave, no entra en ese reintento y no pasa por el motor de
 escrituras del DO: ni se aplica ni se replica nada.
@@ -1362,8 +1382,9 @@ Lo que acompaña a un alta tampoco se escribe si la fila ya estaba (AUD-20). El 
 un lote va delante de su alta y sólo entra si el lote no existe, y el del stock suelto de un producto
 nuevo, sólo si el producto no existe; en el worker y en la Main. Sin esa condición quedaba otra
 entrada de existencias que la reconciliación daba por descuadre y que ningún ajuste cerraba. La
-condición va en la sentencia y la vuelve a evaluar quien aplica la réplica: la ruta del worker da un
-producto por nuevo leyendo fuera del lote, y aunque la Main lo decide dentro de su transacción, la
+condición va en la sentencia y la vuelve a evaluar quien aplica la réplica: la ruta del worker no
+mira si el producto existe, y manda siempre el alta con su condición (salvo a quien no puede dar de
+alta, que sólo edita: `guardarProducto`); y aunque la Main lo decide dentro de su transacción, la
 nube puede tener ya ese id (dos equipos que vuelven a crear a la vez un producto que otro borró).
 
 ### Frontera con la webview (RI-31/RI-57)

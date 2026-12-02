@@ -77,7 +77,10 @@ y una base lista o en reconciliación. No hay que elegir «online» en la interf
 `connectivity: "off"` de `device_config.json` puede pausar esa conexión; si el campo falta, vale
 `auto`. Los valores antiguos `online` y `offline` también se interpretan como `auto`.
 
-La Handy emparejada accede al negocio por REST y recibe avisos por su servicio nativo de WebSocket.
+La Handy emparejada accede al negocio por REST, con la sesión personal de quien ha entrado, y recibe
+por su servicio nativo de WebSocket avisos de qué ha cambiado, sin datos del negocio. Trabaja las
+horas de su enlace desde que se vincula
+([emparejamiento.md](../arquitectura/emparejamiento.md#el-enlace-para-trabajar)).
 El transporte de ambos dispositivos vive en Rust; la UI observa los estados y refresca sus datos.
 Las condiciones de conexión y el papel de cada servicio están en
 [sincronizacion.md](../arquitectura/sincronizacion.md#conectividad).

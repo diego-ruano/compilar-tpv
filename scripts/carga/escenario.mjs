@@ -8,7 +8,7 @@
 import { performance } from "node:perf_hooks";
 import { setTimeout as dormir } from "node:timers/promises";
 
-import { Equipo, Socket, pedirAdmin } from "./cliente.mjs";
+import { Equipo, PLANTILLA_RENOVACION, Socket, pedirAdmin } from "./cliente.mjs";
 import { fechaLocal, hashPin, horaConHuso, horaLocal, mensajeRecogida, nuevaIdentidad, nuevoId, sha256Hex } from "./firma.mjs";
 import { Cancelado, FrenoDeSeguridad } from "./registro.mjs";
 
@@ -29,6 +29,29 @@ const CORREO_DE_CARGA = "carga@altarialights.test";
 
 /** Los cambios que pide la Main por página de `/v1/sync/changes` (`replicacion.rs::CAMBIOS_POR_PAGINA`). */
 const CAMBIOS_POR_PAGINA = 1000;
+
+/**
+ * SEC-SESION · Las horas que trabaja la Handy desde que se vincula: la Main manda al crear el código las
+ * de su `Business_Settings.Horas_Enlace_Handy`, que son 8 en un negocio recién dado de alta. Sobran
+ * para una tanda; pasado el plazo, la nube contesta `enlace_caducado` y la tanda se frena.
+ */
+const HORAS_ENLACE = 8;
+
+/**
+ * Lo que el plan le pide a la Handy y el rol Camarero de la siembra no trae: las cuentas (`/v1/cuentas/
+ * resumen`) y las estadísticas (`/v1/stats/mesas`). Con SEC-SESION la nube mira el permiso de quien ha
+ * entrado, así que el administrador se lo da en la Main, como en Configuración → Permisos.
+ */
+const PERMISOS_DEL_CAMARERO = [
+  "servicio.vender",
+  "servicio.cocina",
+  "reservas.gestionar",
+  "tareas.propias",
+  "clientes.gestionar",
+  "cuentas.cobros",
+  "cuentas.gastos",
+  "estadisticas.ver",
+];
 
 const SQL_TOTAL_COMANDA =
   "UPDATE Comandas SET Total_Comanda = (SELECT IFNULL(SUM(CAST(ROUND(COALESCE(Cantidad,1) * COALESCE(Precio_Unitario,0)) AS INTEGER)), 0) FROM Detalle_Comanda WHERE ID_Comanda = ?1) WHERE ID_Comanda = ?1;";
@@ -121,20 +144,40 @@ export async function prepararNegocio(ctx) {
 
   await emparejarHandy(ctx);
 
-  anunciar(ctx, "login-camarero", "El camarero entra en la Handy");
+  anunciar(ctx, "login-camarero", "El camarero y el administrador fichan la entrada en la Handy, y entra el camarero");
   const usuarios = exigir(await ctx.handy.pedir("GET", "/v1/login/users", { tipo: "lectura" }), "La Handy no pudo leer los usuarios");
   if (!usuarios.some?.(u => u.id_usuario === ctx.ids.usuarioCamarero)) {
     throw new Error("La Handy no ve al camarero que acaba de crear la Main: la semilla no llegó a la base del negocio.");
   }
+  // RI-83: sin la entrada fichada hoy la nube no deja entrar (SEC-SESION). El administrador también
+  // ficha ya, con su PIN: entra en la carga (L01), y su sesión es con la que sigue la Handy.
   exigir(
-    await ctx.handy.pedir("POST", "/v1/login/login", { cuerpo: { id_usuario: ctx.ids.usuarioCamarero, pin: "" }, tipo: "login" }),
-    "El camarero no pudo entrar",
+    await ctx.handy.pedir("POST", "/v1/login/punch", { cuerpo: cuerpoDelFichaje(ctx.ids.usuarioCamarero, "", "entrada"), escritura: true, tipo: "escritura" }),
+    "El camarero no pudo fichar la entrada",
   );
+  exigir(
+    await ctx.handy.pedir("POST", "/v1/login/punch", { cuerpo: cuerpoDelFichaje(ADMIN, PIN_ADMIN, "entrada"), escritura: true, tipo: "escritura" }),
+    "El administrador no pudo fichar la entrada",
+  );
+  // El login abre la sesión personal del camarero en la Handy (`X-Sesion-Personal` desde aquí).
+  const login = exigir(await ctx.handy.entrar(ctx.ids.usuarioCamarero, ""), "El camarero no pudo entrar");
+  // Y dice hasta cuándo trabaja la Handy: lo que fijó la recogida del token, con las horas del código.
+  const margen = (HORAS_ENLACE - 1) * 3_600_000;
+  if (!(Number(login?.enlace_hasta_ms) > Date.now() + margen)) {
+    throw new Error(`El enlace de la Handy no quedó vigente ${HORAS_ENLACE} horas (enlace_hasta_ms=${login?.enlace_hasta_ms}).`);
+  }
 
   ctx.seqAlEmpezarLaCarga = ctx.socketMain.maxSeq;
   ctx.ventanas.preparacion.hasta = new Date().toISOString();
   ctx.guardarEstado();
 }
+
+/**
+ * El cuerpo de `POST /v1/login/punch`, como `tpv-infra-http/src/login.rs::cuerpo_del_fichaje`: sin
+ * fecha ni hora (las pone el worker con `X-Client-Now`). `turno_partido` viaja en el mismo fichaje
+ * (SEC-SESION 9.8); `null`, sin tocar la casilla.
+ */
+const cuerpoDelFichaje = (idUsuario, pin, tipo, turnoPartido = null) => ({ id_usuario: idUsuario, pin, tipo, turno_partido: turnoPartido });
 
 async function emparejarHandy(ctx) {
   const { main, registro } = ctx;
@@ -145,7 +188,12 @@ async function emparejarHandy(ctx) {
   ctx.handy = handy;
 
   anunciar(ctx, "emparejar", "Emparejar una Handy");
-  const codigo = exigir(await main.pedir("POST", "/v1/pair/create", { cuerpo: {}, tipo: "emparejamiento" }), "La Main no pudo crear el código");
+  // SEC-SESION: con las horas del enlace, como `pair_create`. La recogida del token deja la Handy
+  // habilitada para trabajar ese tiempo (`devices.enlace_hasta_ms`).
+  const codigo = exigir(
+    await main.pedir("POST", "/v1/pair/create", { cuerpo: { horas_enlace: HORAS_ENLACE }, tipo: "emparejamiento" }),
+    "La Main no pudo crear el código",
+  );
   const reclamo = exigir(
     await handy.pedir("POST", "/v1/pair/claim", {
       cuerpo: {
@@ -183,7 +231,7 @@ async function emparejarHandy(ctx) {
   ctx.guardarEstado();
 
   anunciar(ctx, "socket-handy", "Conectar la Handy al TenantHub");
-  // Lo que subió la Main antes: su `change` no le llega a la Handy, que lo leerá de la base.
+  // Lo que subió la Main antes: su aviso no le llega a la Handy, que lo leerá de la base.
   ctx.opsAntesDeLaHandy = new Set(ctx.socketMain.confirmadas.keys());
   ctx.socketHandy = new Socket(handy);
   await ctx.socketHandy.abrir();
@@ -191,7 +239,8 @@ async function emparejarHandy(ctx) {
 
 /**
  * Lo que da de alta una Main el primer día, en el orden de sus dependencias: datos del negocio,
- * carta, plano, un camarero sin PIN y un cliente. El SQL es el de `crates/tpv-infra-sqlite`.
+ * carta, plano, los permisos del rol Camarero, un camarero sin PIN y un cliente. El SQL es el de
+ * `crates/tpv-infra-sqlite`.
  */
 function semillaDelNegocio(ctx) {
   const ahora = horaLocal();
@@ -266,6 +315,11 @@ function semillaDelNegocio(ctx) {
       [ids.trabajador, ids.usuarioCamarero, null, null, "Camarero", null, null, fechaLocal(), null],
     ),
   ]);
+  // `permisos.rs::guardar`: los permisos de un rol se guardan enteros, borrando y volviendo a insertar.
+  const permisos = op([
+    s("DELETE FROM Roles_Permisos WHERE ID_Rol=?1", [ROL_CAMARERO]),
+    ...PERMISOS_DEL_CAMARERO.map(p => s("INSERT INTO Roles_Permisos (ID_Rol_Permiso, ID_Rol, Permiso) VALUES (?1,?2,?3)", [nuevoId(), ROL_CAMARERO, p])),
+  ]);
   const cliente = op([
     s(
       `INSERT INTO Clientes (ID_Cliente, Nombre, Telefono, Email, Notas, Created_At) VALUES (?1, ?2, ?3, ?4, ?5, '${ahora}') ON CONFLICT(ID_Cliente) DO UPDATE SET Nombre = excluded.Nombre, Telefono = excluded.Telefono, Email = excluded.Email, Notas = excluded.Notas;`,
@@ -292,6 +346,7 @@ function semillaDelNegocio(ctx) {
     { plantilla: "apply_lote · categoría", op: categoria(ids.categorias.cocina, "Cocina", 1) },
     ...productos.map(p => ({ plantilla: "apply_lote · producto", op: producto(p) })),
     { plantilla: "apply_lote · plano", op: plano },
+    { plantilla: "apply_lote · permisos del camarero", op: permisos },
     { plantilla: "apply_lote · camarero", op: camarero },
     { plantilla: "apply_lote · cliente", op: cliente },
   ];
@@ -299,25 +354,28 @@ function semillaDelNegocio(ctx) {
 
 /* ===== Operaciones de la Main durante la carga ===== */
 
-/** Abrir una mesa (`mesas.rs`): el INSERT sólo entra si la mesa no tiene ya una comanda abierta. */
+/**
+ * Abrir una mesa (`mesas.rs`): el INSERT sólo entra si la mesa no tiene ya una comanda abierta. Quien
+ * la abre (`Abierta_Por`, RI-28-AUD) es el usuario de la sesión de la Main: el administrador.
+ */
 function opAbrirMesa(ctx) {
   ctx.ids.comandaMain = nuevoId();
   return op([
     s(
-      `INSERT INTO Comandas (ID_Comanda, ID_Mesa, ID_Trabajador, ID_Reserva, Fecha_Hora_Apertura, Total_Comanda, Estado) SELECT ?1, ?2, ?3, ?4, '${horaLocal()}', 0, 'Abierta' WHERE NOT EXISTS (SELECT 1 FROM Comandas WHERE ID_Mesa = ?2 AND Estado = 'Abierta');`,
-      [ctx.ids.comandaMain, ctx.ids.mesas[1], null, null],
+      `INSERT INTO Comandas (ID_Comanda, ID_Mesa, ID_Trabajador, ID_Reserva, Fecha_Hora_Apertura, Total_Comanda, Estado, Abierta_Por) SELECT ?1, ?2, ?3, ?4, '${horaLocal()}', 0, 'Abierta', ?5 WHERE NOT EXISTS (SELECT 1 FROM Comandas WHERE ID_Mesa = ?2 AND Estado = 'Abierta');`,
+      [ctx.ids.comandaMain, ctx.ids.mesas[1], null, null, ADMIN],
     ),
   ]);
 }
 
-/** Un toque de producto (`mesas.rs`): la línea y el total re-derivado en SQL. */
+/** Un toque de producto (`mesas.rs`): la línea, con quien la añade (`Anadida_Por`), y el total re-derivado en SQL. */
 function opLinea(ctx) {
   const p = ctx.productos.croquetas;
   ctx.ids.lineaMain = nuevoId();
   return op([
     s(
-      "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina, IVA_Percent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
-      [ctx.ids.lineaMain, necesita(ctx.ids.comandaMain, "la comanda de la Main"), p.id, p.nombre, 1, p.precio, "PENDIENTE", null],
+      "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina, IVA_Percent, Anadida_Por) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
+      [ctx.ids.lineaMain, necesita(ctx.ids.comandaMain, "la comanda de la Main"), p.id, p.nombre, 1, p.precio, "PENDIENTE", null, ADMIN],
     ),
     s(SQL_TOTAL_COMANDA, [ctx.ids.comandaMain]),
   ]);
@@ -407,9 +465,11 @@ const lecturaPorPost = (id, plantilla, cuerpo) => ({
 
 /**
  * Lo que tarda un cambio en verse en el otro equipo: desde que el primero lo manda hasta que el
- * socket del segundo recibe el `change`. La espera se apunta antes de mandar. Con `opId` (lo que sube
- * la Main), el `change` de esa operación; sin él (una escritura de la Handy, cuyo `opId` pone el
- * worker), con los pasos en serie, el primer `change` que llega es el de este paso.
+ * socket del segundo recibe el `change`. La espera se apunta antes de mandar. Con `opId`, el `change`
+ * de esa operación; sin él, con los pasos en serie, el primer `change` que llega es el de este paso: así
+ * se espera el de una escritura de la Handy en la Main (su `opId` lo pone el worker) y el aviso de una
+ * operación de la Main en la Handy, que no lleva `opId` (SEC-SESION 9.1). A ningún equipo le vuelve lo
+ * suyo, así que no se confunde con otro.
  */
 function esperarPropagacion(socket, opId = null) {
   return socket ? socket.esperar(m => m.type === "change" && (opId === null || m.opId === opId), 5000) : null;
@@ -468,7 +528,8 @@ const deLaMain = (id, plantilla, construir) => ({
   plantilla,
   ejecutar: async ctx => {
     const operacion = construir(ctx);
-    const espera = esperarPropagacion(ctx.socketHandy, operacion.opId);
+    // A la Handy le llega sólo el aviso, sin `opId`: el primero que llega es el de esta operación.
+    const espera = esperarPropagacion(ctx.socketHandy);
     const t0 = performance.now();
     const resueltas = await ctx.socketMain.subir([{ op: operacion, plantilla }]);
     await anotarPropagacion(ctx, espera, t0, "main→handy", plantilla);
@@ -492,6 +553,12 @@ function mesActual() {
  * pantallas de la Handy, 10 escrituras suyas, un login con PIN y 5 cosas de la Main (abrir mesa,
  * añadir línea y cobrar por el socket, cada una en su `apply_lote`; un catch-up y los interruptores
  * por REST). La Handy trabaja en la mesa 1 y la Main en la 2, para que no se pisen.
+ *
+ * SEC-SESION: la Handy pide con la sesión personal de quien ha entrado, que la nube usa como autor (quién
+ * abre la comanda, añade la línea o la cocina, de quién son las tareas y los avisos): ni el cuerpo ni la
+ * query lo llevan, como en `tpv-infra-http`. Entra el camarero en la preparación y el administrador en
+ * el login con PIN (L01), que le sustituye: hay una sesión por aparato, y desde ahí la Handy sigue con la
+ * suya. El rol Camarero lleva los permisos que piden estas pantallas (`PERMISOS_DEL_CAMARERO`).
  */
 export function planDeCarga() {
   return [
@@ -501,26 +568,26 @@ export function planDeCarga() {
     // `{ mesas, proximo_cambio_s }`: la pantalla relee cuando cambia una reserva, no cada minuto.
     lectura("R03", "/v1/mesas/meta"),
     // La Handy abre la mesa en un viaje (`mesas.rs::abrir_o_retomar_comanda`): la comanda abierta,
-    // creada si no hay, y sus líneas. El trabajador es el usuario de la sesión, como en la app.
+    // creada si no hay, y sus líneas. Quien la abre y se queda con ella sale de la sesión personal.
     escritura("W01", "POST", "/v1/mesas/comandas/abrir-o-retomar", {
-      cuerpo: ctx => ({ id_mesa: mesaHandy(ctx), id_trabajador: ctx.ids.usuarioCamarero, id_reserva: null }),
+      cuerpo: ctx => ({ id_mesa: mesaHandy(ctx), id_reserva: null }),
       despues: (ctx, d) => (ctx.ids.comandaHandy = d?.comanda?.id_comanda),
     }),
     lectura("R04", "/v1/mesas/categorias"),
     lectura("R05", "/v1/mesas/productos/:idCategoria", ctx => `/v1/mesas/productos/${ctx.ids.categorias.cocina}`),
     escritura("W02", "POST", "/v1/mesas/lineas", {
-      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.bocadillo.id, cantidad: 1, id_trabajador: ctx.ids.trabajador }),
+      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.bocadillo.id, cantidad: 1 }),
       despues: (ctx, d) => {
         const lineas = (d?.lineas ?? []).filter(l => l.ID_Producto === ctx.productos.bocadillo.id).map(l => l.ID_Detalle).sort();
         ctx.ids.lineaCocina = lineas.at(-1);
       },
     }),
     escritura("W03", "POST", "/v1/mesas/lineas", {
-      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.cana.id, cantidad: 1, id_trabajador: ctx.ids.trabajador }),
+      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.cana.id, cantidad: 1 }),
     }),
     deLaMain("M01", "apply_lote · abrir mesa", opAbrirMesa),
     escritura("W04", "POST", "/v1/mesas/lineas", {
-      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.cana.id, cantidad: 1, id_trabajador: ctx.ids.trabajador }),
+      cuerpo: ctx => ({ id_comanda: necesita(ctx.ids.comandaHandy, "la comanda de la Handy"), id_producto: ctx.productos.cana.id, cantidad: 1 }),
     }),
     lectura("R06", "/v1/mesas/comandas/:id/lineas", ctx => `/v1/mesas/comandas/${necesita(ctx.ids.comandaHandy, "la comanda de la Handy")}/lineas`),
     escritura("W05", "POST", "/v1/mesas/lineas/remove-one-pending", {
@@ -534,7 +601,8 @@ export function planDeCarga() {
     red("N02"),
     lectura("R07", "/v1/mesas/kitchen/today-pending"),
     escritura("W07", "PUT", "/v1/mesas/kitchen/line-state", {
-      cuerpo: ctx => ({ id_detalle: necesita(ctx.ids.lineaCocina, "la línea de cocina"), id_usuario_cocinero: ctx.ids.usuarioCamarero, estado: "PREPARADO" }),
+      // Quien la cocina es la persona de la sesión.
+      cuerpo: ctx => ({ id_detalle: necesita(ctx.ids.lineaCocina, "la línea de cocina"), estado: "PREPARADO" }),
     }),
     lectura("R08", "/v1/clientes/overview", "/v1/clientes/overview?ranking=gasto"),
     escritura("W08", "POST", "/v1/clientes", {
@@ -552,17 +620,20 @@ export function planDeCarga() {
       const { desde, hasta } = mesActual();
       return `/v1/reservas/mes?desde=${desde}&hasta=${hasta}`;
     }),
-    // Entrada en la primera vuelta y salida en la segunda: una segunda entrada el mismo día sin turno
-    // partido se rechaza con un 409 (AUD-47).
+    // La entrada del camarero ya la fichó en la preparación (sin ella no entra, RI-83). Salida en la
+    // primera vuelta, y en la segunda la entrada de la segunda parte con el turno partido marcado en el
+    // mismo fichaje (SEC-SESION 9.8): una segunda entrada el mismo día sin turno partido se rechaza con
+    // un 409 (AUD-47). Después de la salida sigue pudiendo entrar, si hubiera que renovar su sesión.
     escritura("W10", "POST", "/v1/login/punch", {
       cuerpo: ctx => {
         const v = ctx.vuelta ?? 0;
         if (v > 1) throw new Saltado("sólo se ficha en las dos primeras vueltas");
-        return { id_usuario: ctx.ids.usuarioCamarero, pin: "", tipo: v ? "salida" : "entrada" };
+        return v ? cuerpoDelFichaje(ctx.ids.usuarioCamarero, "", "entrada", true) : cuerpoDelFichaje(ctx.ids.usuarioCamarero, "", "salida");
       },
     }),
     red("N03"),
-    lectura("R12", "/v1/tareas/mias", ctx => `/v1/tareas/mias?trabajador=${ctx.ids.trabajador}`),
+    // Las tareas de quien ha entrado: ya no hay `?trabajador=` (SEC-SESION).
+    lectura("R12", "/v1/tareas/mias"),
     {
       id: "M04",
       tipo: "main-rest",
@@ -571,13 +642,15 @@ export function planDeCarga() {
       ejecutar: ctx =>
         ctx.main.pedir("POST", "/v1/sync/changes", { cuerpo: { since: ctx.seqAlEmpezarLaCarga ?? 0, limit: CAMBIOS_POR_PAGINA }, tipo: "main-rest" }),
     },
-    lectura("R13", "/v1/notificaciones/count", ctx => `/v1/notificaciones/count?usuario=${ctx.ids.usuarioCamarero}`),
+    // Los avisos de quien ha entrado: ya no hay `?usuario=` (SEC-SESION).
+    lectura("R13", "/v1/notificaciones/count"),
     {
       id: "L01",
       tipo: "login",
       plantilla: "/v1/login/login",
-      // El único login con PIN: el PBKDF2 de 100 000 iteraciones es la CPU más cara del worker.
-      ejecutar: ctx => ctx.handy.pedir("POST", "/v1/login/login", { cuerpo: { id_usuario: ADMIN, pin: PIN_ADMIN }, tipo: "login" }),
+      // El único login con PIN: el PBKDF2 de 100 000 iteraciones es la CPU más cara del worker. Abre la
+      // sesión personal del administrador, que sustituye a la del camarero (una por aparato).
+      ejecutar: ctx => ctx.handy.entrar(ADMIN, PIN_ADMIN),
     },
     {
       id: "M05",
@@ -619,14 +692,20 @@ export async function ejecutarPlan(ctx, { ritmo, vueltas = 1 }) {
       registro.anotar({ http: false, actor: "-", tipo: paso.tipo, metodo: "-", ruta: paso.plantilla, status: null, ok: false, error: `saltado: ${e.message}`, ms: 0, inicio: new Date().toISOString() });
     }
     const nuevas = registro.entradas.slice(antes);
-    // Lo de la Main se enseña por su operación; el lote en que viajó, al lado.
-    const e = nuevas.find(x => x.tipo !== "main-lote" && x.tipo !== "propagacion") ?? nuevas[0] ?? registro.entradas.at(-1);
+    // Lo de la Main se enseña por su operación; el lote en que viajó, al lado. De lo que se repitió (el
+    // reloj corregido, la sesión renovada), cómo acabó: el intento que se repite y el login de la
+    // renovación quedan en el registro, pero no son el paso.
+    const renovada = nuevas.some(x => x.ruta === PLANTILLA_RENOVACION);
+    const e =
+      nuevas.filter(x => x.tipo !== "main-lote" && x.tipo !== "propagacion" && !x.seReintenta && x.ruta !== PLANTILLA_RENOVACION).at(-1) ??
+      nuevas[0] ??
+      registro.entradas.at(-1);
     const lotes = nuevas.filter(x => x.tipo === "main-lote");
     const prop = nuevas.find(x => x.tipo === "propagacion");
     const marca = e.ok ? "✓" : "✗";
     const st = e.tiempos ? ` [${Object.entries(e.tiempos).filter(([k]) => k !== "colo" && k !== "total").map(([k, v]) => `${k} ${v.ms}/${v.n}`).join(" ")}]` : "";
     const lote = lotes.length ? ` · ${lotes.length} lote${lotes.length > 1 ? "s" : ""}, Seq ${e.seq ?? "-"}` : "";
-    console.log(`  ${marca} [${String(i + 1).padStart(3)}/${pasos.length}] ${paso.id} ${e.metodo} ${e.ruta} → ${e.status ?? "-"} · ${e.ms} ms${st}${lote}${prop ? ` · llega en ${prop.ms} ms` : ""}${e.ok ? "" : ` · ${e.error}`}`);
+    console.log(`  ${marca} [${String(i + 1).padStart(3)}/${pasos.length}] ${paso.id} ${e.metodo} ${e.ruta} → ${e.status ?? "-"} · ${e.ms} ms${st}${lote}${prop ? ` · llega en ${prop.ms} ms` : ""}${renovada ? " · tras renovar la sesión" : ""}${e.ok ? "" : ` · ${e.error}`}`);
   }
   ctx.ventanas.carga.hasta = new Date().toISOString();
 }
@@ -636,8 +715,8 @@ export async function ejecutarPlan(ctx, { ritmo, vueltas = 1 }) {
 /**
  * Al acabar la carga, lo que la Main subió por `apply_lote`, contrastado con la nube: cada operación
  * que dio por confirmada está UNA vez en el log, con el `Seq` de su acuse; ninguna se quedó sin
- * aplicar; a la Handy le llegó su `change` una vez (las que subieron con ella conectada) y a la Main
- * ninguno de los suyos. Lee el log entero por `/v1/sync/changes` desde 0, como un catch-up.
+ * aplicar; a la Handy le llegó un aviso por cada una (las que subieron con ella conectada), ninguno
+ * con datos del negocio, y a la Main ninguno de los suyos. Lee el log entero por `/v1/sync/changes` desde 0, como un catch-up.
  *
  * Deja el resultado en `ctx.estado.subida` y devuelve si todo cuadra.
  */
@@ -669,9 +748,15 @@ export async function comprobarSubida(ctx) {
     else if (seqs.length > 1) repetidas.push(opId);
     else if (seqs[0] !== seq) otroSeq.push(opId);
   }
-  const conHandy = confirmadas.filter(([opId]) => !ctx.opsAntesDeLaHandy?.has(opId)).map(([opId]) => opId);
-  const handyFaltan = conHandy.filter(opId => !socketHandy?.cambios.get(opId));
-  const handyRepetidos = conHandy.filter(opId => (socketHandy?.cambios.get(opId) ?? 0) > 1);
+  // SEC-SESION (9.1): a la Handy le llega de cada cambio sólo el aviso, sin `opId`, así que no se casa
+  // con su operación: se cuentan. A ningún equipo le vuelve lo suyo, así que son uno por cada operación
+  // de la Main que subió con la Handy conectada; uno de más es un cambio repetido o que no es de la Main.
+  const conHandy = confirmadas.filter(([opId]) => !ctx.opsAntesDeLaHandy?.has(opId)).length;
+  const avisosHandy = socketHandy?.avisos ?? 0;
+  const handyFaltan = Math.max(0, conHandy - avisosHandy);
+  const handyDeMas = Math.max(0, avisosHandy - conHandy);
+  // Y ninguno con datos del negocio: ni sentencias, ni SQL, ni un hash de PIN.
+  const handyConDatos = socketHandy?.conDatos ?? 0;
   const ecoALaMain = confirmadas.filter(([opId]) => socketMain.cambios.has(opId)).map(([opId]) => opId);
   const lotes = registro.entradas.filter(e => e.tipo === "main-lote");
 
@@ -684,10 +769,10 @@ export async function comprobarSubida(ctx) {
     rechazadas: lotes.reduce((n, l) => n + (l.rechazadas ?? 0), 0),
     sinConfirmar: sinConfirmar.length,
     enElLog: { cambios: [...enElLog.values()].reduce((n, l) => n + l.length, 0), fuera: fuera.length, repetidas: repetidas.length, otroSeq: otroSeq.length },
-    handy: { esperados: conHandy.length, faltan: handyFaltan.length, repetidos: handyRepetidos.length },
+    handy: { esperados: conHandy, recibidos: avisosHandy, faltan: handyFaltan, deMas: handyDeMas, conDatos: handyConDatos },
     ecoALaMain: ecoALaMain.length,
   };
-  subida.cuadra = !sinConfirmar.length && !fuera.length && !repetidas.length && !otroSeq.length && !handyFaltan.length && !handyRepetidos.length && !ecoALaMain.length && !subida.rechazadas;
+  subida.cuadra = !sinConfirmar.length && !fuera.length && !repetidas.length && !otroSeq.length && !handyFaltan && !handyDeMas && !handyConDatos && !ecoALaMain.length && !subida.rechazadas;
   ctx.estado.subida = subida;
   if (!subida.cuadra) {
     const detalle = [
@@ -695,8 +780,9 @@ export async function comprobarSubida(ctx) {
       fuera.length && `${fuera.length} confirmadas que no están en el log (${fuera.slice(0, 3).join(", ")})`,
       repetidas.length && `${repetidas.length} repetidas en el log (${repetidas.slice(0, 3).join(", ")})`,
       otroSeq.length && `${otroSeq.length} con otro Seq que el del acuse`,
-      handyFaltan.length && `${handyFaltan.length} cuyo change no llegó a la Handy`,
-      handyRepetidos.length && `${handyRepetidos.length} cuyo change llegó repetido a la Handy`,
+      handyFaltan && `${handyFaltan} cuyo aviso no llegó a la Handy`,
+      handyDeMas && `${handyDeMas} avisos de más en la Handy`,
+      handyConDatos && `${handyConDatos} mensajes a la Handy con datos del negocio`,
       ecoALaMain.length && `${ecoALaMain.length} cuyo change volvió a la Main`,
       subida.rechazadas && `${subida.rechazadas} rechazadas`,
     ].filter(Boolean);

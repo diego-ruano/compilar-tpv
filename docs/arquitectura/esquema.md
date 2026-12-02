@@ -18,8 +18,11 @@ abrió cada comanda, añadió cada línea y finalizó cada tarea (`Comandas.Abie
 `Detalle_Comanda.Anadida_Por`, `Tarea_Asignaciones.Finalizada_Por`: el ID de usuario; RI-28-AUD).
 Van sin FK a `Usuarios`, como `ID_Usuario_Cocinero`: si un lado borra a un usuario mientras el otro,
 sin red, escribe una autoría suya, la fila tiene que entrar al replicar, y con ella el cobro que
-cuelga de la línea. Quien tiene autorías en un lado no se borra allí (se archiva); la de la carrera
-se queda como un ID sin nombre.
+cuelga de la línea. Quien tiene autorías en un lado no se borra allí (se archiva): las tres cuentan
+en `HISTORIA_DEL_TRABAJADOR`, la misma condición en la Main (`tpv-infra-sqlite/src/trabajadores.rs`)
+y en el worker (`trabajadores.commands.ts`). La de la carrera se queda como un ID sin nombre.
+Las tres se escriben sólo al insertar, con el usuario de la sesión, nunca con lo que mande el
+cliente ([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)).
 (La base central del worker es otra base, con sus propias migraciones: [abajo](#la-base-central).)
 
 | Pieza | Archivo | Rol |
@@ -107,9 +110,14 @@ control: `_migrations` con el nombre y el hash del texto entero, comentarios inc
 que cambia deja la central sin atender (`central_migracion_alterada`). No se replica, y no sigue las
 reglas de abajo.
 
+Hoy son tres: `0001_inicial.sql`, `0002_avisos_enviando.sql` (la marca «enviando» de los avisos de
+caducidad) y `0003_enlace_handy.sql`, el enlace para trabajar de cada Handy
+(`devices.enlace_hasta_ms`) y las horas que lleva cada código de vinculación
+(`pair_requests.horas_enlace`, [emparejamiento.md](emparejamiento.md#el-enlace-para-trabajar)).
+
 Para cambiarla:
 
-1. Una migración **nueva** en esa carpeta (`0002_….sql`), sin abrir ni cerrar transacciones: las abre
+1. Una migración **nueva** en esa carpeta (`0004_….sql`), sin abrir ni cerrar transacciones: las abre
    el runner. Una aplicada no se toca, tampoco sus comentarios.
 2. **Aditiva**: tablas, columnas que admiten `NULL` o llevan `DEFAULT`, índices. Nada de lo que el
    código de antes lee o escribe desaparece, se renombra ni cambia de sentido: durante un despliegue,
@@ -147,7 +155,7 @@ Para cambiarla:
   único. Un canal nuevo sólo amplía el `CHECK`.
 - **Lo que tiene historia se archiva, no se borra** (RI-54): un producto con ventas o consumos
   (`Productos.Archivado_En`), una mesa o zona con comandas o reservas (`Archivada_En`) y un
-  trabajador con fichajes o algo firmado (`Usuarios.Archivado_En`, [permisos.md](permisos.md#eliminar-a-un-trabajador)). Lo archivado
+  trabajador con fichajes o algo firmado, también en lo de otro (`Usuarios.Archivado_En`, [permisos.md](permisos.md#eliminar-a-un-trabajador)). Lo archivado
   sale de la carta, del inventario, del plano, de la plantilla y de las reservas nuevas, y sigue en
   estadísticas, tickets y reconciliación. Sus `UNIQUE` de nombre sólo cuentan entre los activos (índices parciales,
   y los `ON CONFLICT` llevan su `WHERE`). Una lista nueva de catálogo filtra `Archivado_En IS NULL`.

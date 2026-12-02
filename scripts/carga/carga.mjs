@@ -299,7 +299,7 @@ async function tanda(a) {
       console.log(
         `  ${cuadra ? "✓" : "✗"} ${s.operaciones} operaciones en ${s.lotes} lotes · en el log una vez cada una: ${s.operaciones - s.enElLog.fuera - s.enElLog.repetidas - s.enElLog.otroSeq} · ` +
           `reenviadas ${s.reenviadas} (sin intentar ${s.noIntentadas}, ya estaban ${s.yaEstaban}) · rechazadas ${s.rechazadas} · ` +
-          `change en la Handy ${s.handy.esperados - s.handy.faltan}/${s.handy.esperados}${s.handy.repetidos ? ` (${s.handy.repetidos} repetidos)` : ""}`,
+          `avisos en la Handy ${s.handy.recibidos}/${s.handy.esperados}${s.handy.conDatos ? ` (${s.handy.conDatos} con datos del negocio)` : ""}`,
       );
       if (!cuadra) throw new Error("La subida de la Main no cuadra con el log de la nube (ver avisos).");
     }

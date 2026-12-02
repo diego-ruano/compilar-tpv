@@ -8,6 +8,11 @@
 // Prueba lo que sólo se ve con las dos encendidas: que una Handy se vincula con el código de la
 // Main, que lo que apunta en una mesa le llega a la Main por la nube y se cobra allí, que la Handy
 // ve el resultado, y que un trabajador que entra sin PIN lo hace también desde el teléfono.
+//
+// SEC-SESION: vincularla la deja trabajar las horas del enlace (8 en un negocio nuevo), y entrar en
+// ella abre la sesión personal en la nube, que comprueba también el PIN y el fichaje de hoy (RI-83). Lo
+// que cambia la Main no le llega a la Handy por el socket con sus datos, sólo un aviso de qué tablas
+// toca: lo ve al releerlo de la nube, que es lo que hacen las esperas de aquí.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -103,7 +108,8 @@ describe("La Main y la Handy a la vez", () => {
     it("4 · la Handy queda vinculada y el administrador entra con su PIN", async () => {
         const h = enLaHandy();
         await h.conTexto("h2", "PIN de acceso").waitForDisplayed({ timeout: 180_000 });
-        // Ya fichó la entrada en la Main al empezar, así que aquí entra sin volver a fichar.
+        // Ya fichó la entrada en la Main al empezar, así que aquí entra sin volver a fichar: la nube,
+        // que es la que decide si entra (RI-83), tiene ese fichaje porque la Main lo ha subido.
         await entrar({ b: h.b, pin: PIN });
     });
 
@@ -131,6 +137,7 @@ describe("La Main y la Handy a la vez", () => {
     });
 
     it("7 · la Handy ve la mesa libre después del cobro", async () => {
+        // Lo lee de la nube con su sesión (`mesas_meta_all`), no del socket, que sólo le avisa.
         await esperarMesaLibre(idMesa, enLaHandy().b, 60_000);
     });
 
@@ -158,7 +165,8 @@ describe("La Main y la Handy a la vez", () => {
 
     it("9 · en la Handy, la camarera ficha y entra sin teclear nada", async () => {
         const h = enLaHandy();
-        // Cerrar sesión vive en el menú lateral, que en el teléfono está plegado.
+        // Cerrar sesión vive en el menú lateral, que en el teléfono está plegado. Cierra también la
+        // sesión personal del administrador en la nube; la camarera abre la suya al entrar.
         await h.pulsarDelMenu(
             '//button[@title="Cerrar Sesión" or contains(normalize-space(.), "Cerrar Sesión")]',
             "botón de cerrar sesión",

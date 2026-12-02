@@ -37,6 +37,9 @@ const fuentes = import.meta.glob("../src/domains/**/*.routes.ts", {
 const appFuente = Object.values(
 	import.meta.glob("../src/app.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
 )[0];
+const sesionPersonal = Object.values(
+	import.meta.glob("../src/middleware/sesionPersonal.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
+)[0];
 
 /** Las primitivas que resuelven un rol. Su sitio es el middleware, no el handler. */
 const PRIMITIVAS_DE_ROL = /\b(isTpvDevice|tieneRol|rolDelDispositivo)\s*\(/g;
@@ -49,9 +52,10 @@ const PRIMITIVAS_DE_ROL = /\b(isTpvDevice|tieneRol|rolDelDispositivo)\s*\(/g;
  * viaja en el cuerpo. Y el tope del cuerpo de una ruta anónima (AUD-34, `topeAnonimo` o un
  * `bodyLimit` a mano), si se escribe en la cadena de la ruta. Y, SEC-SESION, las marcas de la sesión
  * personal (`middleware/sesionPersonal.ts`): sin sesión, sin el permiso o con el enlace caducado, la
- * Handy recibe su 403 y no un 400 que le describe el schema.
+ * Handy recibe su 403 y no un 400 que le describe el schema. Que estén todas lo comprueba «las marcas
+ * de la sesión personal son vetos», abajo.
  */
-const VETOS = /\b(soloLaMain\w*|filtroExterior|puertaPublica|limitadorAltas|verificacionHumana|topeDelCuerpo|topeAnonimo|bodyLimit|exigirFirma|conSesion|conPermiso|soloAdministrador|sinSesion)\b/g;
+const VETOS = /\b(soloLaMain\w*|filtroExterior|puertaPublica|limitadorAltas|verificacionHumana|topeDelCuerpo|topeAnonimo|bodyLimit|exigirFirma|conSesion|conPermiso|soloAdministrador|sinSesion|conSesionFueraDelHub)\b/g;
 
 /** Dónde empieza el ÚLTIMO veto: con varios en la cadena, todos van delante del validador. */
 function ultimoVeto(bloque: string): number {
@@ -121,6 +125,34 @@ describe("el veto va delante del validador del cuerpo", () => {
 
 		expect(Object.keys(fuentes).length).toBeGreaterThan(5);
 		expect(conVetoYValidador.length).toBeGreaterThan(3);
+	});
+
+	it("las marcas de la sesión personal son vetos", () => {
+		// SEC-SESION: cada middleware que exporta `sesionPersonal.ts` es una marca que decide antes del
+		// cuerpo. Una marca nueva que `VETOS` no reconozca dejaría pasar un `cuerpo()` delante de ella.
+		const marcas = [...sesionPersonal.matchAll(/^export function (\w+)\(.*\): MiddlewareHandler\b/gm)].map((m) => m[1]);
+		expect(marcas).toEqual(expect.arrayContaining(["conSesion", "conPermiso", "soloAdministrador", "sinSesion"]));
+		for (const marca of marcas) expect(ultimoVeto(`x(${marca}(…))`), marca).not.toBe(-1);
+	});
+
+	it("con una marca de la sesión personal detrás del cuerpo, la ruta sale", () => {
+		// El barrido sobre registros inventados: lo de arriba no puede quedarse en verde porque deje de
+		// reconocer una marca o un validador.
+		const registro = (cabeza: string) => `${cabeza} async (c) => {\n\treturn c.json(null);\n});`;
+		const fuente = [
+			registro('xRoutes.post("/bien", conPermiso("servicio.vender"), cuerpo(S.x),'),
+			registro('xRoutes.post("/bien-admin", soloAdministrador(), cuerpoOpcional(S.x),'),
+			registro('xRoutes.post("/permiso", cuerpo(S.x), conPermiso("servicio.vender"),'),
+			registro('xRoutes.patch("/admin", cuerpoOpcional(S.x), soloAdministrador(),'),
+			registro('xRoutes.post("/sesion", cuerpoTolerante(S.x), conSesion(),'),
+			registro('xRoutes.post("/antes", cuerpo(S.x), sinSesion("antes del login"),'),
+			registro('xRoutes.delete("/fuera", cuerpoConIdentificador(S.x), conSesionFueraDelHub(exigencia),'),
+		].join("\n");
+		const culpables = registrosDeRuta(fuente)
+			.filter(({ bloque }) => ultimoVeto(bloque) !== -1 && bloque.search(VALIDADORES) !== -1)
+			.filter(({ bloque }) => ultimoVeto(bloque) > bloque.search(VALIDADORES))
+			.map(({ ruta }) => ruta);
+		expect(culpables).toEqual(["/permiso", "/admin", "/sesion", "/antes", "/fuera"]);
 	});
 });
 

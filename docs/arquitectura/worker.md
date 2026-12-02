@@ -90,10 +90,12 @@ sentencia, las claves foráneas y el runner de migraciones), el formato y el car
   mismo entorno (`test/correoEnElHub.test.ts`). Mientras espera a la red, el DO atiende lo demás. En
   un router donde sólo una ruta lee la base del negocio, `alHub` va sólo en ella:
   `xRoutes.use("/ruta", alHub)` detrás del `use("*", tenantAuth)` (`reservas_web/main.routes.ts`).
-- **La identidad lleva el rol del dispositivo** (`IdentidadDelWorker.rol`, `tpv` o `handy`). El
-  Worker lo lee de la fila de `devices` al autenticar, en la misma consulta que la clave pública
-  (`server/middleware/auth.ts`), y lo guarda con ella: 60 s por isolate, y sólo de un dispositivo
-  vivo con su clave. Dentro del DO los vetos de rol (`soloLaMain…`) deciden con ese rol y no vuelven
+- **La identidad lleva el rol del dispositivo** (`IdentidadDelWorker.rol`, `tpv` o `handy`) y, de
+  una Handy, hasta cuándo trabaja (`enlaceHastaMs`, [emparejamiento.md](emparejamiento.md#el-enlace-para-trabajar)). El
+  Worker los lee de la fila de `devices` al autenticar, en la misma consulta que la clave pública
+  (`server/middleware/auth.ts`), y los guarda con ella: 60 s por isolate, y sólo de un dispositivo
+  vivo con su clave. Lo que se va a rechazar por el enlace se relee antes sin esa caché. Dentro del
+  DO los vetos de rol (`soloLaMain…`) deciden con ese rol y no vuelven
   a la base central; así, con el dispositivo y la licencia en caché, una petición no la toca. Una
   baja se nota al caducar esa entrada, lo mismo que tarda `tenantAuth` en rechazar al dispositivo en
   cualquier otra ruta. En un router sin `alHub` (el emparejamiento, los dispositivos, las reservas
@@ -121,8 +123,10 @@ sentencia, las claves foráneas y el runner de migraciones), el formato y el car
   del negocio (ADR 0007).
 - **Lo único que una ruta escribe sin pasar por el motor es el estado propio de la nube**, que no
   se replica: el freno del PIN (`Intentos_Login`), el checkpoint de cada Main, que es el suelo de la
-  purga (`Sync_Main_Checkpoints`), y el resumen diario de las estadísticas (`_Estad_*`, una caché que
-  se rehace desde los cobros: [esquema.md](esquema.md#el-resumen-diario-de-las-estadísticas-17-de-0001)).
+  purga (`Sync_Main_Checkpoints`), el resumen diario de las estadísticas (`_Estad_*`, una caché que
+  se rehace desde los cobros: [esquema.md](esquema.md#el-resumen-diario-de-las-estadísticas-17-de-0001))
+  y las sesiones personales de las Handy (`_Sesion_Personal`, [abajo](#la-sesión-personal-y-las-puertas-de-cada-ruta)),
+  que ninguna ruta toca con SQL: las abre, comprueba y cierra el objeto con sus propias funciones.
   Lo escribe dentro del DO, con el cliente de al lado: las rutas que lo tocan (el PIN,
   `/v1/sync/changes`, las estadísticas de productos y de mesas) llevan `alHub`, y desde fuera no hay
   puerta que escriba. El resumen de un día entra en un lote todo o nada, y sólo si todas sus
@@ -389,7 +393,7 @@ cuando el Worker la hacía con una transacción abierta por la red:
 | `revertirCobro` | El webhook: reembolsos y disputas | Después, marcar el evento y avisar al `TenantHub` de las altas anuladas |
 | `revocarAMano`, `desrevocar` | `/v1/admin/licenses/:id/revoke` y `/unrevoke` | Antes, que la licencia exista; después, la auditoría y el aviso al `TenantHub` |
 | `extenderAMano`, `acortarAMano` | `/v1/admin/licenses/:id/extend` y `/shorten` | Después, la auditoría. Leer la caducidad y escribir la nueva van juntos: dos a la vez no pierden ninguno de los dos cambios |
-| `recogerTokenDeLaHandy` | `/v1/pair/fetch-token` (`pairing.handy.ts`) | Antes, la firma del reto, el estado del código, la clave del equipo si está en otro negocio y el token firmado; después, el aviso a la Main. Gasta el reto, gasta el código y da de alta la Handy, o nada ([emparejamiento.md](emparejamiento.md#el-flujo)) |
+| `recogerTokenDeLaHandyConEnlace` | `/v1/pair/fetch-token` (`pairing.handy.ts`) | Antes, la firma del reto, el estado del código, la clave del equipo si está en otro negocio y el token firmado; después, el aviso a la Main. Gasta el reto, gasta el código y da de alta la Handy con su enlace para trabajar (las horas que guardó el código), o nada ([emparejamiento.md](emparejamiento.md#el-flujo)). Sustituye a `recogerTokenDeLaHandy`, que daba de alta sin enlace y se ha retirado del registro |
 
 - **Es síncrona de principio a fin**: ni `async`, ni `await`, ni promesas, ni temporizadores, ni
   `fetch` o `crypto.subtle`, tampoco en lo que importa. Una espera dentro abriría el objeto a otras
@@ -424,13 +428,14 @@ Lo cubren `test/centralOperar.test.ts`, `test/centralCarreras.test.ts` (la misma
 vez: un canje, una sesión de Stripe, un cargo revertido muchas veces), `test/centralFalloInyectado.test.ts`
 (un fallo tras cada sentencia de cada operación, y la central entera tiene que quedar como estaba) y el
 oráculo de equivalencia, `test/oraculoCentral.test.ts`: escenarios de las siete operaciones que había
-cuando la central pasó a su objeto (todas menos `trasladarLicencia` y `recogerTokenDeLaHandy`)
+cuando la central pasó a su objeto (todas menos `trasladarLicencia` y `recogerTokenDeLaHandyConEnlace`)
 conducidos sólo por HTTP, con Stripe, el correo y los `TenantHub` sustituidos, cuya foto de cada
 respuesta, cada efecto y cada cambio en la central (`test/oraculo/central/`) se tomó con la central
 de antes de estar en su objeto, y se compara entera. Se regeneran, a sabiendas de que lo que hace la
 central cambia, con `pnpm --filter tpv-api exec vitest run test/oraculoCentral.test.ts -u`.
-`recogerTokenDeLaHandy`, que nació ya en el objeto, no tiene foto de antes con la que compararse: la
-cubren `test/centralFalloInyectado.test.ts` y `test/emparejamiento.test.ts`. El traslado de
+`recogerTokenDeLaHandyConEnlace`, que nació ya en el objeto, no tiene foto de antes con la que compararse: la
+cubren `test/centralFalloInyectado.test.ts`, `test/emparejamiento.test.ts` y
+`test/enlaceDeLaHandy.test.ts`. El traslado de
 licencia, que no lleva escenario del oráculo, lo fija `test/licenciaTraslado.test.ts`: lo que
 escribe su operación (el código gastado, el equipo nuevo, la licencia y su traza, todo con la misma
 hora) y ninguna otra fila cambiada.
@@ -545,7 +550,8 @@ llamada escribe después) y `test/elHubPuedeHibernar.test.ts`.
   entera. `scripts/check-migration-registry.mjs` comprueba en CI que la carpeta y el registro
   coinciden y que ninguna abre o cierra transacciones. La primera, `0001_inicial.sql`, es el esquema
   de partida; las siguientes lo amplían (`0002_avisos_enviando.sql`: la marca «enviando» de los
-  avisos de caducidad).
+  avisos de caducidad; `0003_enlace_handy.sql`: el enlace para trabajar de cada Handy,
+  `devices.enlace_hasta_ms`, y las horas que lleva cada código, `pair_requests.horas_enlace`).
 - Las aplica el objeto con el mismo runner que la base de cada negocio
   (`sqliteDelObjeto.ts::migrarBase`, [esquema.md](esquema.md#cómo-se-aplica)): cada una en su
   transacción, con las claves foráneas apagadas alrededor de la tanda y `foreign_key_check` antes de
@@ -567,7 +573,7 @@ llamada escribe después) y `test/elHubPuedeHibernar.test.ts`.
   `pnpm --filter tpv-api exec vitest run test/centralEsquema.test.ts -u`, y se revisa junto al de la
   migración.
 - **Lo que la central de producción ya tiene aplicado no cambia**: el mismo test lleva escrito a mano
-  el hash de cada una de esas migraciones (`APLICADAS`, hoy la 0001), el que el runner guarda en
+  el hash de cada una de esas migraciones (`APLICADAS`, hoy la 0001 y la 0002), el que el runner guarda en
   `_migrations`, y lo compara con el que da. Cambiar una, aunque sea un comentario o un espacio que no
   llegan a la foto, lo hace fallar, y `-u` no lo toca. Una migración nueva se añade ahí en el mismo
   despliegue en que se aplica en producción.
@@ -592,8 +598,9 @@ entretanto ya habrá entrado. Antes de tocar nada, una copia (`pnpm central:copi
 - **Una ruta no lee su propio cuerpo.** Lo valida `lib/validacion.ts` —`cuerpo(schema)`,
   `consulta(schema)`— y el handler lo recoge con `c.req.valid("json")`.
 - **Todo lo que decide antes de leer el cuerpo es middleware y va delante**: el veto de rol
-  (`soloLaMain…`), un tope de tamaño, un token de administración, el filtro por IP del emparejamiento. Un
-  `*.routes.ts` no resuelve roles. Lo vigilan `test/anularSoloMain.test.ts` y
+  (`soloLaMain…`), la puerta de la sesión personal, un tope de tamaño, un token de administración, el
+  filtro por IP del emparejamiento. Un `*.routes.ts` no resuelve roles. Lo vigilan
+  `test/anularSoloMain.test.ts` y
   `test/vetoAntesDelCuerpo.test.ts`, que además pide cada ruta con un veto de rol como una Handy, con un
   cuerpo que no vale, por la `app` entera: tiene que quedarse en el veto, dentro del TenantHub.
 - **Una ruta anónima lleva el tope de su cuerpo delante** (AUD-34): lo que no pasa por `tenantAuth`
@@ -607,6 +614,11 @@ entretanto ya habrá entrado. Antes de tocar nada, una copia (`pnpm central:copi
   ruta anónima con cuerpo sin tope.
 - **Toda ruta autenticada pasa por `tenantAuth`** (`middleware/tenant.ts`): token, device-proof, rol de
   la fila, licencia en uso. Tenant y dispositivo salen del token, nunca del cuerpo.
+- **Y declara su puerta**, una sola, en su cadena o en el `use("*")` de su router y delante de
+  `cuerpo()`: `conSesion()`, `conPermiso(codigo)`, `soloAdministrador()`, `sinSesion(motivo)`,
+  `conSesionFueraDelHub(exigencia)` o uno de los vetos de la Main (`soloLaMain…`). Quién trabaja con
+  la Handy sale de su sesión personal con `actor(c)`, nunca del cuerpo, la query ni el camino. Cómo
+  es cada una: [abajo](#la-sesión-personal-y-las-puertas-de-cada-ruta).
 - **Lo que decide si una escritura entra va en una guarda de su comando, no en una lectura de la
   ruta** (SYNC-30): un paso `{ kind: "guard", sql, args, error, status }` delante de lo que escribe,
   que el `TenantHub` evalúa dentro del lote atómico y no replica. Si su consulta no da un número
@@ -702,6 +714,86 @@ entretanto ya habrá entrado. Antes de tocar nada, una copia (`pnpm central:copi
   Uno que no puede ser negativo (un precio de venta, el coste de un lote) va con
   `zDineroNoNegativoCon(mensaje)` y el texto de la Main.
 
+## La sesión personal y las puertas de cada ruta
+
+Qué es la sesión personal de una Handy, cuándo vale y qué la cierra está en
+[permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion). Aquí, cómo la usa una ruta.
+
+- **Dónde vive**: `_Sesion_Personal`, en el SQL del `TenantHub` (`durableObjects/tenantHub.sesiones.ts`,
+  funciones libres y sin estado: lo que hay que recordar está en la tabla). La crea el primer login;
+  lo que sólo comprueba, cierra o purga mira antes si existe, para que preguntar no deje nada escrito.
+  Las rutas llegan a ella por `HubLocal` (`abrirSesionPersonal`, `sesionPersonal`,
+  `cerrarSesionPersonal`), que pasan antes por la base del negocio como todo lo demás (restaurando,
+  sin aprovisionar o con la migración fallida contestan lo de siempre). Ninguna ruta escribe SQL de
+  una tabla `_*`.
+- **Las marcas** (`middleware/sesionPersonal.ts`): `conSesion()`, `conPermiso(codigo)` y
+  `soloAdministrador()` sólo corren dentro del `TenantHub` (detrás de `tenantAuth, alHub`): fuera no hay
+  sesión que mirar, y rechazan. `sinSesion(motivo, { sinEnlace? })` vale en el Worker y en el
+  `TenantHub`, y el motivo es obligatorio: dice por qué no es un olvido. `conSesionFueraDelHub(exigencia)`
+  es para una ruta que pide persona y se queda en el Worker (borrar una imagen, que purga la caché del
+  edge): mira el enlace y le pregunta la persona al `TenantHub` por RPC (`autorizarPersona`), que
+  contesta el actor o el mismo rechazo que las demás; si el objeto no atiende, el 503 `external` de
+  siempre. La Main (rol `tpv`) pasa por todas sin persona; cualquier otro rol, también uno que falte,
+  se trata como una Handy. `conPermiso` no deja declarar un código que no sea del catálogo
+  (`lib/permisos.ts`, que lee `permisos_catalogo.json`).
+- **La persona** queda en el contexto: `actor(c)` devuelve `{ idUsuario, idTrabajador, rol, permisos }`
+  y lanza `permiso_denegado` si no la hay (una ruta de la Handy pedida por la Main, o sin su marca, es
+  un fallo del programa, y no escribe nada). Un id de actor que llegue en el cuerpo se ignora: si el
+  schema tiene drift-guard con un DTO de la Main que lo lleva, lo acepta y lo descarta con un
+  comentario `SEC-SESION: lo pone la sesión`; si no, no lo declara (zod descarta lo que no declara).
+- **Dentro del lote**: `apply` (`lib/rutas.ts`) pone delante de los pasos de una escritura con persona
+  las guardas de `guardasDeLaSesion` (la sesión sigue siendo ésa, y lo que exige la marca). Una ruta
+  cuya exigencia depende de lo que llega la añade con `exigirAdemas(c, codigo)`, que es lo que hace la
+  ficha de un producto con `catalogo.precios` y `stock.recibir`. Lo que una ruta decide con los
+  permisos de la persona y depende de la base (un producto que no existe sin `catalogo.precios`) va
+  en una guarda de su comando, no en una lectura antes de `apply`.
+- **El login y el logout**: el login (`POST /v1/login/login`, `sinSesion`) la abre con
+  `abrirSesionPersonal(c, registro)`, con el registro que acaba de verificar, y contesta
+  `sesion_personal.token` sólo a una Handy, con `enlace_hasta_ms` leído sin caché (`releerElEnlace`).
+  `POST /v1/login/logout` (`sinSesion` sin enlace) cierra la de la cabecera si sigue siendo ésa, y
+  contesta 200 siempre. Fichar (`/v1/login/punch`) no pide sesión, sino el PIN con su freno, y lleva
+  también la casilla del turno partido (no hay ruta aparte).
+- **Lo mío sin nadie en la URL**: `GET /v1/tareas/mias`, `GET /v1/trabajadores/permisos`, las
+  notificaciones (sin `?usuario=`), `POST /v1/tareas/:id/finalizar` (sin cuerpo). `EN_LA_QUERY`
+  no admite `usuario` ni `trabajador`.
+- **Finalizar la tarea de otro**: `POST /v1/tareas/:id/finalizar-asignacion`, `conPermiso("tareas.gestionar")`
+  y `{ id_trabajador }` en el cuerpo (el destinatario). Guardas en el lote: que la asignación exista
+  (`asignacion_no_existe`, 404) y que siga pendiente (`tarea_ya_finalizada`, 409); la propia, igual con
+  `tarea_no_asignada`. `Finalizada_Por` es `actor(c).idUsuario`.
+- **Lo que decide la ruta con la persona**: `DELETE /v1/trabajadores/:id` no deja a nadie eliminar su
+  propia ficha (`propia_ficha`, 409, la frase de la Main); `PUT /v1/trabajadores/:id` edita el usuario
+  de la ficha del camino, sacado dentro de cada sentencia. Crear y resolver avisos desde una Handy
+  sólo con lo que fija `AVISOS_DE_LA_HANDY` (`notificaciones.permisos.ts`,
+  [permisos.md](permisos.md#capacidades-por-rol-ri-70)).
+- **Los rechazos** salen como respuesta de la marca, 403 con su identificador y su `code`
+  (`sesion_caducada`, `enlace_caducado`, `usuario_inactivo`, `permiso_denegado`), también en un router
+  sin `onError`. Nunca 401.
+
+Lo vigilan:
+
+- `test/todaRutaDeclaraSuPuerta.node.test.ts`: cada registro de un router con `tenantAuth` lleva
+  exactamente una marca, en su cadena o en el `use("*")` de su router, con el analizador de
+  `sinDatosPersonalesEnLaQuery.node` (`test/helpers/fuenteDeLosRouters.ts`); lo que no sabe leer lo
+  da por malo. Comprueba además que la marca va detrás de `tenantAuth` (y `conSesion`, `conPermiso` y
+  `soloAdministrador`, detrás de `alHub`) y que `sinSesion({ sinEnlace: true })` sólo lo llevan cerrar
+  la sesión, la telemetría y los interruptores;
+- `test/todaRutaConSesionLaPide.test.ts`: por la `app` entera, cada ruta con `conSesion`,
+  `conPermiso`, `soloAdministrador` o `conSesionFueraDelHub`, pedida por una Handy sin sesión
+  personal, contesta 403 `sesion_caducada`; cada router autenticado se contrasta con `app.routes`
+  para que no se escape ninguna;
+- `test/vetoAntesDelCuerpo.test.ts`, que cuenta las marcas como vetos: van delante de `cuerpo()`;
+- `test/puertas.<dominio>.test.ts`, uno por dominio, por la `app` entera con una persona de verdad
+  (`pedirComoPersona`, `test/helpers/negocioFirmado.ts`): sin sesión, `sesion_caducada`; sin el
+  permiso, `permiso_denegado` y nada escrito; con él, pasa; la Main, como siempre; un id de otra
+  persona en el cuerpo o la query actúa como la de la sesión;
+- `test/sesionPersonal.test.ts`: la suplantación y la revocación;
+- `test/permisosComoLaMain.test.ts` (el criterio y el catálogo) y `test/accesoPorFichaje.test.ts`
+  (RI-83 con la tabla compartida).
+
+Un test que monta un router suelto sustituye las marcas con `vi.mock` por `test/helpers/sesionSuelta.ts`
+(deja pasar con la persona que fije el test, `fijarPersona`; por defecto, un Administrador).
+`negocioEnLaCentral` da a cada Handy un enlace de 8 horas, o el que se le diga.
+
 ## Errores
 
 - Toda respuesta de error lleva `code` del catálogo cerrado `ErrorCode`
@@ -796,8 +888,11 @@ correos independientes; el esquema del negocio sólo guarda el contacto comercia
 
 El binding `TenantHub` está tipado y llama por RPC a `ejecutarRuta`, `aplicar`, `leerParaLaWeb`,
 `aprovisionar`, `revocarDispositivo`, `releerMain` (AUD-02: la licencia del negocio ha cambiado),
-`avisarEmparejamiento` y los de administración de su base (DO-03: `estadoDeLaBase`, `copiarAhora`,
-`prepararVuelta`, `reiniciar` y `trasVolver`; DO-PERDIDA: `crearBaseVacia` y `restaurarDesdeCopia`). Su única alarma es la de la copia diaria. El adaptador moderno extiende `DurableObject`; los
+`avisarEmparejamiento`, `autorizarPersona` (la persona de la sesión personal de una Handy para una
+ruta que se queda en el Worker, [abajo](#la-sesión-personal-y-las-puertas-de-cada-ruta)) y los de
+administración de su base (DO-03: `estadoDeLaBase`, `copiarAhora`,
+`prepararVuelta`, `reiniciar` y `trasVolver`; DO-PERDIDA: `crearBaseVacia` y `restaurarDesdeCopia`). Su única alarma es la de la copia diaria,
+que purga también las sesiones personales caducadas. El adaptador moderno extiende `DurableObject`; los
 helpers y credenciales permanecen en un motor interno que no pertenece al prototipo RPC. No se
 publican rutas `/internal/*`. Obtener el binding es la capacidad de acceso: no debe compartirse con
 otro Worker ni convertirse en un proxy público. La autenticación del cliente (token, firma y
@@ -868,8 +963,24 @@ lo trata como cualquier fallo, con sus reintentos rápidos (unos 12 s, dentro de
 el marcador y un último intento pasado el minuto (`ULTIMO_REINTENTO_MS`, más que el `Retry-After: 60`);
 si ése también falla, la imagen se queda en el marcador hasta que se vuelva a pintar la pantalla.
 
-Borrar una imagen la quita también del caché del edge (si lo hay), pero **sólo del centro de datos que
-atiende la petición** (barrer los demás pediría el API de purga).
+**Subir y borrar.** Las dos van firmadas y se ejecutan en el Worker, sin `alHub`:
+
+- **Subir** (`PUT /v1/images/*`) no pide persona (`sinSesion`: la cola de la Handy sube también
+  después del logout), pero sí el enlace de la Handy. Por eso **no pisa una imagen que ya está**: la
+  app estrena un UUID en cada imagen que guarda, y subir encima sería cambiar el logo o una foto sin
+  la puerta del borrado. Si la clave ya existe con los mismos bytes (el MD5 de R2 contra el del
+  cuerpo), contesta bien sin reescribir, que es el reintento de la cola; con otros, o sin MD5 con el
+  que comparar, 409 `imagen_ya_subida`. Si no existe, escribe con `If-None-Match: *` (como el PDF de
+  las facturas): de dos subidas a la vez, la segunda se decide igual que si hubiera llegado después.
+  La cola de Rust aparta el 409, como un rechazo de contenido. Lo que queda abierto:
+  [IMG-PRIMERA](../pendientes.md#img-primera--la-primera-subida-de-una-imagen-gana).
+- **Borrar** (`DELETE /v1/images/*`) pide persona y el permiso de la carpeta, lo mismo que la Main
+  exige para guardarla (`conSesionFueraDelHub`): el logo, Administrador; productos y categorías,
+  `catalogo.editar`; proveedores, `proveedores.gestionar`; lo demás, la sesión. La Handy lo manda por
+  el `CloudClient`, con su sesión personal. Borra también la copia del caché del edge (si la hay), pero
+  **sólo del centro de datos que atiende la petición** (barrer los demás pediría el API de purga).
+- **Bajar** (`POST /v1/images/download`) es de la Main, y lo que da ya es público por el GET
+  (`sinSesion`).
 
 **Lo que se guarda, lo que se sube y lo que se pinta (AUD-31).** El valor de una imagen se replica y lo
 pinta cada equipo, también en la pantalla de entrada, así que:
@@ -896,9 +1007,10 @@ del cliente ni la de la webview.
 
 Main y Handy guardan su cola local en `image_uploads.json`, con escritura temporal y sustitución
 atómica. Solo hay un drenaje activo; cada confirmación modifica su propia revisión, conservando
-las entradas añadidas durante una subida. Los rechazos de contenido (400/413/415/422) y archivos
-locales ausentes o inválidos se apartan, sin detener las siguientes imágenes. Los errores de red,
-credenciales y servidor conservan la entrada para reintentar. Una cola ilegible devuelve un error:
+las entradas añadidas durante una subida. Los rechazos de contenido (400/413/415/422), una clave que
+ya guarda otra imagen (409) y archivos locales ausentes o inválidos se apartan, sin detener las
+siguientes imágenes. Los errores de red, credenciales (también el 403 del enlace caducado) y
+servidor conservan la entrada para reintentar. Una cola ilegible devuelve un error:
 no se trata como vacía ni se sobrescribe. La pantalla de Conectividad (fuera del menú) muestra el
 estado y permite reintentar; sustituir una imagen desde su ficha elimina su entrada anterior. Cada rechazo nuevo
 se registra a nivel ERROR, que la integración existente con Sentry captura una sola vez.

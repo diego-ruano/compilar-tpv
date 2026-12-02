@@ -134,8 +134,9 @@ async fn dejaria_sin_administrador<C: Reader>(
 ///
 /// RI-28-AUD: también las autorías, aunque sean en lo de otro: las comandas que abrió
 /// (`Comandas.Abierta_Por`), las líneas que añadió (`Detalle_Comanda.Anadida_Por`) y las tareas que
-/// finalizó, propias o ajenas (`Tarea_Asignaciones.Finalizada_Por`). Las tres apuntan al usuario
-/// con `ON DELETE SET NULL`: borrarlo las dejaría sin autor, así que quien sólo tiene eso se retira.
+/// finalizó, propias o ajenas (`Tarea_Asignaciones.Finalizada_Por`). Las tres guardan el usuario sin
+/// FK (una autoría escrita sin red tiene que entrar aunque el otro lado lo haya borrado): borrarlo
+/// las dejaría con un ID sin nombre, así que quien sólo tiene eso se retira, no se borra.
 /// El worker tiene la misma lista (`trabajadores.commands.ts`).
 const HISTORIA_DEL_TRABAJADOR: &str = "(EXISTS (SELECT 1 FROM Fichajes WHERE ID_Usuario = ?2) \
     OR EXISTS (SELECT 1 FROM Pagos WHERE ID_Usuario_Cobrador = ?2 OR Anulado_Por = ?2 OR ID_Trabajador_Cobrador = ?1) \

@@ -15,16 +15,22 @@ código está en [scripts/carga/](../../scripts/carga/) y cada tanda deja su car
    - el socket de la Main, que saluda en recuperación como la real (AUD-15: congela a las Handy), y su
      catch-up;
    - la semilla de la Main por el socket, en lotes `apply_lote` como `subir_pendientes`: el PIN del
-     administrador, los datos del negocio, 2 categorías, 4 productos, el plano con sus mesas, un
+     administrador, los datos del negocio, 2 categorías, 4 productos, el plano con sus mesas, los
+     permisos del rol Camarero que pide el plan (la nube los mira en cada petición de la Handy), un
      camarero sin PIN y un cliente; después, `recovery_ready` suelta a las Handy;
-   - una Handy emparejada (`create` → `claim` → `approve` → `fetch-token`), su socket y el login del
-     camarero.
+   - una Handy emparejada (`create` → `claim` → `approve` → `fetch-token`), con su enlace para
+     trabajar de 8 horas, su socket, el fichaje de entrada del camarero y del administrador (sin él
+     no se entra, RI-83; el administrador entra en la carga) y el login del
+     camarero, que le abre su sesión personal: desde ahí sus peticiones llevan `X-Sesion-Personal`,
+     como las de la app ([permisos.md](../arquitectura/permisos.md#la-sesión-personal-en-la-nube-sec-sesion)).
+     Si la nube la da por caducada a mitad de tanda, se vuelve a entrar y se repite la petición.
 2. **Carga**: 33 pasos por vuelta, a 1 por segundo:
    - 3 `OPTIONS` que el worker contesta sin base: la referencia de lo que tarda la red en esa tanda;
    - 14 pantallas de la Handy;
    - 10 escrituras suyas: abrir o retomar la mesa, líneas, quitar una, nota, cocina, clientes y
      fichaje;
-   - un login con PIN, que es lo que más CPU gasta en el worker;
+   - un login con PIN, que es lo que más CPU gasta en el worker: el del administrador, que desde ahí
+     es quien trabaja en la Handy (una sesión por aparato, como en la real);
    - 3 operaciones de la Main por el socket, cada una en su `apply_lote` (abrir mesa, añadir línea y
      cobrar);
    - 2 peticiones de la Main por REST (catch-up e interruptores).
@@ -32,17 +38,21 @@ código está en [scripts/carga/](../../scripts/carga/) y cada tanda deja su car
    La Handy trabaja en su mesa y la Main en la 2, para que no se pisen. Los pasos van en serie: si
    uno tarda más de lo que le toca, el siguiente sale en cuanto termina. Con `--vueltas n` el servicio
    se repite sobre el mismo negocio: la Handy abre una mesa nueva en cada vuelta, la Main vuelve a
-   abrir y cobrar la suya, y el fichaje sólo va en las dos primeras (entrada y salida: una segunda
-   entrada el mismo día sin turno partido es un 409, AUD-47).
+   abrir y cobrar la suya, y el fichaje sólo va en las dos primeras: la entrada ya la fichó en la
+   preparación, así que en la primera ficha la salida y en la segunda la entrada de la segunda parte,
+   con el turno partido marcado en el mismo fichaje (una segunda entrada el mismo día sin turno partido
+   es un 409, AUD-47).
 3. **Comprobación de la subida** (en local, o en la nube con `--sin-medir`): lo que la Main dio por
    confirmado se contrasta con el log de la nube, leído entero por `/v1/sync/changes` desde 0. Cada
    operación tiene que estar una vez, con el `Seq` de su acuse; a la Handy le tiene que haber llegado
-   su `change` una vez, y a la Main ninguno de los suyos. Si no cuadra, la tanda falla. Con la medida
-   de Cloudflare no se hace: sus peticiones caerían en el minuto de la carga.
+   el aviso de cada una, sin datos del negocio, y a la Main ninguno de los suyos. Si no cuadra, la
+   tanda falla. Con la medida de Cloudflare no se hace: sus peticiones caerían en el minuto de la
+   carga.
 4. **Cierre y medida.** Se cierran los sockets, se mide y, en la nube, se retira el negocio.
 
 Las peticiones son las de la app:
-- la firma del dispositivo (`DEVICE_PROOF`), `x-client-now` y `x-idempotency-key`;
+- la firma del dispositivo (`DEVICE_PROOF`), `x-client-now`, `x-idempotency-key` y, en las de la
+  Handy con alguien dentro, `x-sesion-personal`;
 - el saludo firmado del socket y el ping exacto `{"type":"ping"}`, que contesta el edge sin
   despertar al `TenantHub`.
 

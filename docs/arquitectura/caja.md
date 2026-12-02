@@ -48,8 +48,9 @@ periodo (arqueo), la baja de un cobro y la devolución de parte de él. Sus tres
   rechaza en su adaptador HTTP y otra vez en el worker, con el mismo texto («La caja sólo se gestiona
   desde el TPV principal.», `caja_solo_en_main`). En la Handy, Cuentas es de consulta: una nota
   arriba lo dice, no ofrece cobros, devoluciones, gastos ni cierres, y el gasto se abre sólo para
-  mirarlo. El worker autentica por dispositivo, no por
-  usuario: el filtro por rol dentro de la Handy es de la aplicación.
+  mirarlo. Lo que lee lo decide también el worker, con la persona de la sesión personal
+  ([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)): los cobros piden
+  `cuentas.cobros`; los gastos y el resumen, `cuentas.gastos`, y los cierres, `caja.cerrar`.
 - Quién cierra, deshace, anula, devuelve o corrige **lo pone la sesión**: `ConfirmarCierreInput`,
   `CierreIdInput`, `AnularPagoInput` y `DevolverLineasInput` no llevan `id_usuario`.
 

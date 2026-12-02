@@ -13,6 +13,9 @@ import { FrenoDeSeguridad } from "./registro.mjs";
 /** `X-TPV-Version`: sólo etiqueta Sentry, y así lo que mande el generador se reconoce. */
 const VERSION_CARGA = "0.0.0-carga";
 
+/** Cómo sale en el registro el login que renueva la sesión personal, aparte del de cada paso. */
+export const PLANTILLA_RENOVACION = "/v1/login/login (renovar la sesión)";
+
 /** El ping que contesta el edge sin despertar al DO: cualquier otro texto lo despierta y se paga. */
 const PING = '{"type":"ping"}';
 
@@ -144,6 +147,13 @@ export class Equipo {
     this.token = null;
     this.tenantId = null;
     this.desfaseMs = 0;
+    /**
+     * SEC-SESION · La sesión personal de quien ha entrado en la Handy: `{ idUsuario, pin, token }`. La
+     * abre el login en la nube (`entrar`) y su token viaja en `X-Sesion-Personal` en cada petición
+     * firmada, como `CloudClient::preparar`. El PIN se guarda para volver a entrar si la nube la da por
+     * caducada. La Main no tiene: su login es local.
+     */
+    this.sesionPersonal = null;
   }
 
   /** Un sello de tiempo con el desfase ya corregido, como `reloj.rs`. */
@@ -161,21 +171,63 @@ export class Equipo {
    * @param {boolean} [o.firmada]      Bearer + device-proof (las de alta y emparejamiento no lo llevan)
    * @param {boolean} [o.escritura]    lleva `x-idempotency-key`, como las escrituras de la Handy
    * @param {boolean} [o.horaCliente]  `x-client-now`; la app la manda en todo salvo licencia y telemetría
+   * @param {boolean} [o.sesion]       `X-Sesion-Personal` si hay sesión abierta (por defecto en toda
+   *                                   firmada); el ticket del socket no la lleva, como en la app
+   * @param {boolean} [o.renovable]    con `sesion_caducada`, se vuelve a entrar y se repite (el login no)
    * @param {string} [o.tipo]          para el informe: lectura, escritura, main-rest…
    * @param {string} [o.plantilla]     la ruta sin ids, para agrupar
    * @param {number} [o.timeoutMs]
    */
   async pedir(metodo, ruta, o = {}) {
-    const opciones = { firmada: true, escritura: false, horaCliente: true, tipo: "otro", plantilla: ruta, timeoutMs: 30_000, ...o };
+    const opciones = { firmada: true, escritura: false, horaCliente: true, sesion: true, renovable: true, tipo: "otro", plantilla: ruta, timeoutMs: 30_000, ...o };
     // Una sola clave por escritura: si hay que repetirla, se repite con la misma (RI-64).
     opciones.clave = opciones.escritura ? nuevoId() : null;
-    const r = await this.#enviar(metodo, ruta, { ...opciones, puedeRepetir: opciones.firmada });
+    // SEC-SESION: sólo se renueva lo que salió con la sesión personal. Sin ella, `sesion_caducada` es
+    // un fallo de la petición (una ruta que pide persona pedida antes de entrar) y frena la tanda.
+    const puedeRenovar = () => Boolean(opciones.firmada && opciones.sesion && opciones.renovable && this.sesionPersonal);
+    let r = await this.#enviar(metodo, ruta, { ...opciones, puedeRepetir: opciones.firmada, puedeRenovar: puedeRenovar() });
     if (r.status === 401 && r.error === "device_ts_out_of_range" && r.fechaServidor) {
       this.desfaseMs = r.fechaServidor - Date.now();
       this.registro.avisar(`El reloj de este equipo difiere ${Math.round(this.desfaseMs / 1000)} s del worker: se corrige y se repite.`);
-      return this.#enviar(metodo, ruta, { ...opciones, puedeRepetir: false });
+      r = await this.#enviar(metodo, ruta, { ...opciones, puedeRepetir: false, puedeRenovar: puedeRenovar() });
+    }
+    if (r.renovar) {
+      // La sesión caduca por inactividad (15 min sin peticiones) o por su tope (12 h). La app vuelve
+      // al login; aquí se vuelve a entrar con la misma persona y se repite una vez, con la misma clave:
+      // la nube la rechazó antes de aplicar nada.
+      await this.renovarSesion();
+      r = await this.#enviar(metodo, ruta, { ...opciones, puedeRepetir: false, puedeRenovar: false });
     }
     return r;
+  }
+
+  /**
+   * SEC-SESION · Entra en la Handy: `POST /v1/login/login` abre en la nube la sesión personal de esa
+   * persona en este aparato y devuelve su token, que desde entonces va en cada petición firmada. Hay una
+   * por aparato: quien entra después sustituye a la anterior. Para entrar hace falta el enlace del
+   * aparato vigente y haber fichado la entrada hoy (RI-83). Devuelve lo que contesta el login.
+   *
+   * @param {string} idUsuario
+   * @param {string} pin          `""` para quien entra sin PIN
+   * @param {object} [o]          lo mismo que `pedir` (`tipo`, `plantilla`…)
+   */
+  async entrar(idUsuario, pin, o = {}) {
+    const r = await this.pedir("POST", "/v1/login/login", { cuerpo: { id_usuario: idUsuario, pin }, tipo: "login", ...o, renovable: false });
+    if (!r.ok) return r;
+    const token = r.datos?.sesion_personal?.token;
+    if (typeof token !== "string" || !token) {
+      throw new Error("El login de la Handy no abrió la sesión personal: ¿el worker es anterior a SEC-SESION?");
+    }
+    this.sesionPersonal = { idUsuario, pin, token };
+    return r;
+  }
+
+  /** Vuelve a entrar con la persona de la sesión que la nube ha dado por caducada. */
+  async renovarSesion() {
+    const { idUsuario, pin } = this.sesionPersonal;
+    this.registro.avisar("La nube dio por caducada la sesión personal de la Handy: se vuelve a entrar y se repite.");
+    const r = await this.entrar(idUsuario, pin, { plantilla: PLANTILLA_RENOVACION });
+    if (!r.ok) throw new Error(`No se pudo renovar la sesión personal de la Handy: ${r.status} ${r.error ?? ""}`.trim());
   }
 
   async #enviar(metodo, ruta, o) {
@@ -191,6 +243,8 @@ export class Equipo {
       cabeceras["x-device-ts"] = String(ts);
       cabeceras["x-device-sig"] = this.identidad.firmar(mensajeDeviceProof(ts, metodo, url.pathname + url.search, token, texto));
     }
+    // SEC-SESION: fuera de la firma del aparato. Sin el `deviceId` del JWT firmado, el token solo no sirve.
+    if (o.firmada && o.sesion && this.sesionPersonal) cabeceras["x-sesion-personal"] = this.sesionPersonal.token;
     if (o.horaCliente) cabeceras["x-client-now"] = horaLocal();
     if (o.clave) cabeceras["x-idempotency-key"] = o.clave;
     if (o.cuerpo !== undefined) cabeceras["content-type"] = "application/json";
@@ -231,6 +285,8 @@ export class Equipo {
     }
     const ms = performance.now() - t0;
     const ok = status >= 200 && status < 300 && datos?.ok !== false;
+    // Un 403 frena la tanda salvo éste, que se arregla volviendo a entrar (ver `pedir`).
+    const renovar = Boolean(o.puedeRenovar && status === 403 && error === "sesion_caducada");
     this.registro.anotar({
       http: true,
       actor: this.nombre,
@@ -244,11 +300,11 @@ export class Equipo {
       enviados: Buffer.byteLength(texto),
       recibidos,
       inicio: inicio.toISOString(),
-      seReintenta: o.puedeRepetir && status === 401 && error === "device_ts_out_of_range",
+      seReintenta: (o.puedeRepetir && status === 401 && error === "device_ts_out_of_range") || renovar,
       ...(tiempos ? { tiempos } : {}),
       ...(atendio ? { atendio } : {}),
     });
-    return { status, ok, datos, error, ms, fechaServidor };
+    return { status, ok, datos, error, ms, fechaServidor, renovar };
   }
 }
 
@@ -328,11 +384,19 @@ export class Socket {
     this.confirmadas = new Map();
     /** Los `change` recibidos, por opId: para comprobar que cada cambio llega una vez. */
     this.cambios = new Map();
+    /**
+     * SEC-SESION (9.1) · A una Handy le llega de cada cambio sólo el aviso (`{type:"change", aviso}`:
+     * qué tablas y qué comandas toca), sin `opId` ni `seq` ni sentencias. Se cuentan.
+     */
+    this.avisos = 0;
+    /** Mensajes a una Handy con datos del negocio (sentencias, SQL, un hash de PIN): tiene que ser 0. */
+    this.conDatos = 0;
   }
 
   async abrir() {
     const { equipo, registro } = this;
-    const ticket = await equipo.pedir("POST", "/v1/ws/ticket", { cuerpo: {}, tipo: "socket" });
+    // El ticket no lleva la sesión personal, como en la app; a una Handy le pide el enlace vigente.
+    const ticket = await equipo.pedir("POST", "/v1/ws/ticket", { cuerpo: {}, tipo: "socket", sesion: false });
     if (!ticket.ok) throw new Error(`No se pudo pedir el ticket del socket de la ${equipo.rol}: ${ticket.status} ${ticket.error}`);
 
     registro.comprobarTope();
@@ -503,6 +567,10 @@ export class Socket {
     this.registro.mensajeRecibido(m.type ?? "?");
     if (m.type === "change" && Number.isFinite(m.seq)) this.maxSeq = Math.max(this.maxSeq, m.seq);
     if (m.type === "change" && typeof m.opId === "string") this.cambios.set(m.opId, (this.cambios.get(m.opId) ?? 0) + 1);
+    if (this.equipo.rol === "handy") {
+      if (m.type === "change") this.avisos += 1;
+      if (/"(?:statements|sql)"\s*:|Password_Hash/.test(datos)) this.conDatos += 1;
+    }
     if (m.type === "main_volcando") {
       this.volcando = m.volcando === true;
       if (this.volcando) this.registro.avisar("El TenantHub avisa de que la Main está volcando: las escrituras de la Handy se congelan.");

@@ -117,7 +117,7 @@ exhaustiva (`GRAVEDAD`: un código nuevo no compila hasta tener la suya) y lo cu
 |---|---|---|---|---|
 | `programa` | `internal`, `repository`, `tenant_migration_altered`, `bootstrap_too_large` | `error!` | Sí | Sí, desde la Webview |
 | `entorno` | `external`, `main_offline`, `backup_corrupt` | `warn!` | Sí | No |
-| `normal` | los de respuesta esperada: validación, PIN, permisos, licencia, la vinculación rechazada o caducada (`pair_rejected`, `pair_code_expired`)… | `info!` | No | No |
+| `normal` | los de respuesta esperada: validación, PIN, permisos, licencia, la vinculación rechazada o caducada (`pair_rejected`, `pair_code_expired`), la sesión personal o el enlace de la Handy caducados (`sesion_caducada`, `enlace_caducado`)… | `info!` | No | No |
 | no se cuenta | `not_approved` (la respuesta del sondeo mientras se vincula una Handy) | — | — | — |
 
 - **Va a Rust siempre**, con `telemetria_fallo_de_comando` (sin sesión: también cuenta lo de antes del
@@ -275,7 +275,7 @@ la URL de la petición, ni una ruta de AppData**. Lo que falla al hablar con el 
 | Fallo | Lo que dice | Lo que no lleva |
 |---|---|---|
 | La petición no tiene respuesta (sin red, DNS, TLS, tiempo agotado) | «No se ha podido conectar con el servidor. Comprueba la conexión a internet.» y, entre paréntesis, la clase del fallo: `tiempo de espera agotado`, `no se pudo abrir la conexión` o `la petición no llegó a completarse`. Igual en la Handy (`tpv-infra-http`) que en la licencia, el emparejamiento y las imágenes (CFG-INC-04) | La URL (ni la query ni la ruta), ni el texto de reqwest, que está en inglés |
-| Un 2xx que no encaja en su DTO, entero o un trozo | `bad_json: la respuesta de la nube no encaja en <tipo> (<clase de serde>, línea …, columna …)`; en licencias, con su operación delante (`activate_bad_json`, `invalid_json` en `/status`, `bad_refresh_response`, `bad_pair_create_response`) | El cuerpo ni el texto de serde, que cita el valor que no encaja. El de la activación y el de `/status` llevan el token de sesión y la DEK de los datos del personal |
+| Un 2xx que no encaja en su DTO, entero o un trozo | `bad_json: la respuesta de la nube no encaja en <tipo> (<clase de serde>, línea …, columna …)`; en licencias, con su operación delante (`activate_bad_json`, `invalid_json` en `/status`, `bad_refresh_response`, `bad_pair_create_response`) | El cuerpo ni el texto de serde, que cita el valor que no encaja. El de la activación y el de `/status` llevan el token de sesión y la DEK de los datos del personal, y el del login de una Handy, el token de su sesión personal |
 | Un 2xx de la activación sin la licencia | «La respuesta del servidor de licencias no trae la licencia concedida (ok=false | sin token | sin negocio).» | El cuerpo |
 | Un rechazo (no 2xx) que el worker explica | Su `message` o su `error` (`AppError::from_api_body`) | — |
 | Un rechazo sin el JSON de la API (la página de un intermediario) | `http_<status>`, con lo que falló delante cuando lo cuenta el adaptador (`activate_failed_http_502`, `image_download_http_404`: `AppError::rechazo`) y, sólo si el cuerpo entero es el `error code: NNNN` de Cloudflare, ese código (`http_530:cloudflare_1016`). Lo que el cuerpo diga del caso va al código del error, no al texto | El cuerpo: una página de error puede repetir la petición que se le hizo |

@@ -134,7 +134,7 @@ export function escribirInforme(carpeta) {
     if (s) {
       l.push(
         s.cuadra
-          ? `Contrastado con el log de la nube (\`/v1/sync/changes\` desde 0): las ${s.operaciones} operaciones confirmadas están una vez cada una, con el \`Seq\` de su acuse; a la Handy le llegó el \`change\` de las ${s.handy.esperados} que subieron con ella conectada, una vez cada uno, y a la Main ninguno de los suyos.`
+          ? `Contrastado con el log de la nube (\`/v1/sync/changes\` desde 0): las ${s.operaciones} operaciones confirmadas están una vez cada una, con el \`Seq\` de su acuse; a la Handy le llegó un aviso por cada una de las ${s.handy.esperados} que subieron con ella conectada, sin datos del negocio, y a la Main ninguno de los suyos.`
           : `**La subida no cuadra con el log de la nube:** ${JSON.stringify(s)}`,
         "",
       );

@@ -536,6 +536,40 @@ pub(crate) async fn rechazo_de_la_nube(app: &AppHandle, rechazo: RechazoDeSesion
     }
 }
 
+/// SEC-SESION (9.14) · Lo que la Handy pide a la nube por `PairingAdapter` y no por `CloudClient` —el
+/// ticket del socket de avisos y la cola de imágenes— no lleva sesión personal ni pasa por
+/// `si_rechaza_la_sesion`. Pero el enlace caduca para el equipo entero, así que un `enlace_caducado`
+/// ahí también avisa al shell (`rechazo_de_la_nube`): cierra la sesión puesta, sea de quien sea,
+/// porque con el enlace caducado ninguna puede seguir; rechaza la presencia y corta el socket.
+/// Devuelve si el error era ése.
+pub(crate) async fn si_caduco_el_enlace(
+    app: &AppHandle,
+    error: &tpv_application::error::AppError,
+    vinculo: Option<u64>,
+) -> bool {
+    if error.code() != tpv_contracts::errors::ErrorCode::EnlaceCaducado {
+        return false;
+    }
+    let credencial = app.try_state::<AppState>().and_then(|estado| estado.credencial.generacion());
+    if let Some(rechazo) = rechazo_del_enlace_sin_credencial(error.code(), vinculo, socket_handy::vinculo(app), credencial) {
+        rechazo_de_la_nube(app, rechazo).await;
+    }
+    true
+}
+
+/// La decisión de `si_caduco_el_enlace`, sin la app: sólo un `enlace_caducado`, y sólo si el equipo
+/// sigue en el vínculo con el que salió la petición (lo que llega tarde de antes de volver a
+/// vincularlo no cierra la sesión del vínculo nuevo). Cierra la credencial que esté puesta ahora.
+fn rechazo_del_enlace_sin_credencial(
+    codigo: tpv_contracts::errors::ErrorCode,
+    vinculo: Option<u64>,
+    vinculo_ahora: Option<u64>,
+    credencial_puesta: Option<u64>,
+) -> Option<RechazoDeSesion> {
+    (codigo == tpv_contracts::errors::ErrorCode::EnlaceCaducado && vinculo == vinculo_ahora)
+        .then_some(RechazoDeSesion { codigo, generacion: credencial_puesta, vinculo })
+}
+
 /// TRAB-03: construye el cifrador de campo con la DEK guardada en el almacén de secretos.
 ///
 /// Devuelve `None` cuando no hay clave (instalación todavía sin activar) o cuando la que hay
@@ -1343,6 +1377,9 @@ pub(crate) async fn drenar_imagenes(app: &AppHandle, state: &AppState) -> Result
     };
 
     let Ok(_guard) = DRENAJE_IMAGENES.try_lock() else { return Ok("en_curso".into()); };
+    // SEC-SESION (9.14): el vínculo con el que salen las subidas, por si la nube contesta que el
+    // enlace ha caducado (`si_caduco_el_enlace`).
+    let vinculo = socket_handy::vinculo(app);
     let cola = ColaImagenes::new(&app_data_dir);
     let pendientes = cola.pendientes()?;
     let svc = PairingAdapter::new(app_data_dir.clone());
@@ -1364,6 +1401,9 @@ pub(crate) async fn drenar_imagenes(app: &AppHandle, state: &AppState) -> Result
                         Ok(ResultadoSubidaImagen::Rechazada { motivo }) => motivo,
                         Err(error) => {
                             // Red, credenciales o servidor: conservar y esperar al siguiente disparador.
+                            // Con el enlace caducado (Handy), además, el shell se entera como si lo
+                            // hubiera dicho una petición de `CloudClient`.
+                            si_caduco_el_enlace(app, &error, vinculo).await;
                             ultimo_error = Some(error.to_string());
                             break;
                         }
@@ -4246,5 +4286,51 @@ mod tests_hilo_de_la_interfaz {
             }
         }
         assert!(vistos > 100, "el test ha dejado de ver los comandos ({vistos})");
+    }
+}
+
+#[cfg(test)]
+mod tests_enlace_fuera_del_cliente {
+    //! SEC-SESION (9.14): un `enlace_caducado` avisa al shell venga de donde venga, también de lo que
+    //! sale por `PairingAdapter` (el ticket del socket de avisos y la cola de imágenes).
+    use super::*;
+    use tpv_contracts::errors::ErrorCode;
+
+    #[test]
+    fn solo_el_enlace_caducado_del_vinculo_de_ahora_cierra_la_sesion_puesta() {
+        assert_eq!(
+            rechazo_del_enlace_sin_credencial(ErrorCode::EnlaceCaducado, Some(3), Some(3), Some(9)),
+            Some(RechazoDeSesion { codigo: ErrorCode::EnlaceCaducado, generacion: Some(9), vinculo: Some(3) }),
+            "cierra la credencial que esté puesta: la petición salió sin ninguna"
+        );
+        assert_eq!(
+            rechazo_del_enlace_sin_credencial(ErrorCode::EnlaceCaducado, Some(3), Some(3), None),
+            Some(RechazoDeSesion { codigo: ErrorCode::EnlaceCaducado, generacion: None, vinculo: Some(3) }),
+            "sin sesión abierta, igual: la presencia pasa a «enlace»"
+        );
+        assert_eq!(rechazo_del_enlace_sin_credencial(ErrorCode::EnlaceCaducado, Some(3), Some(4), Some(9)), None, "llega tarde, de antes de volver a vincularlo");
+        for codigo in [ErrorCode::SesionCaducada, ErrorCode::DeviceRevoked, ErrorCode::External] {
+            assert_eq!(rechazo_del_enlace_sin_credencial(codigo, Some(3), Some(3), Some(9)), None, "{codigo:?}");
+        }
+    }
+
+    /// El cuerpo de una función del fuente, hasta la siguiente al mismo nivel.
+    fn cuerpo<'a>(fuente: &'a str, firma: &str) -> &'a str {
+        let resto = fuente.split(firma).nth(1).unwrap_or_else(|| panic!("no está `{firma}`"));
+        resto.split("\n}\n").next().unwrap()
+    }
+
+    #[test]
+    fn el_ticket_del_socket_y_la_cola_de_imagenes_avisan_al_shell() {
+        let socket = include_str!("socket_handy.rs").replace("\r\n", "\n");
+        let arranque = cuerpo(&socket, "pub(crate) fn arrancar(app: AppHandle)");
+        let rama = arranque.split("Some(Err(e)) => {").nth(1).expect("la rama del error del bucle");
+        assert!(rama.contains("crate::si_caduco_el_enlace(&app, &e, Some(generacion)).await"), "{rama}");
+
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let drenaje = cuerpo(&lib, "pub(crate) async fn drenar_imagenes(");
+        let (antes, bucle) = drenaje.split_once("for imagen in pendientes").expect("el bucle de la cola");
+        assert!(antes.contains("let vinculo = socket_handy::vinculo(app);"), "el vínculo se apunta antes de subir");
+        assert!(bucle.contains("si_caduco_el_enlace(app, &error, vinculo).await"), "{bucle}");
     }
 }

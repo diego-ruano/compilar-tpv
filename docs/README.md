@@ -33,8 +33,9 @@ Tres reglas:
 - [caja.md](arquitectura/caja.md): cobros, gastos, cierre de caja y anulación.
 - [tickets.md](arquitectura/tickets.md): el ticket ESC/POS y su vista previa.
 - [licencias.md](arquitectura/licencias.md): licencias, Stripe y administración.
-- [emparejamiento.md](arquitectura/emparejamiento.md): vincular una Handy y su token.
-- [permisos.md](arquitectura/permisos.md): sesión, gates, PIN y superficie de seguridad.
+- [emparejamiento.md](arquitectura/emparejamiento.md): vincular una Handy, su token y su enlace para trabajar.
+- [permisos.md](arquitectura/permisos.md): sesión, gates, la sesión personal de la Handy en la nube, PIN y
+  superficie de seguridad.
 - [worker.md](arquitectura/worker.md): el worker `tpv-api`, la base de cada negocio (el SQLite de su
   `TenantHub`), la base central (el de su objeto `BaseCentral`), sus copias y el cron.
 - [jobs-e-interruptores.md](arquitectura/jobs-e-interruptores.md): tareas de fondo e interruptores remotos.

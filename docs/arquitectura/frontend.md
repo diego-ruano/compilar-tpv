@@ -254,8 +254,11 @@ Handy, al montar una pantalla que los usa y al volver a la aplicación. El gate 
 Una relectura que falla no desmonta la aplicación: se sigue con los últimos permisos leídos y se
 reintenta sola; un usuario desactivado con la sesión abierta, o una sesión que el backend ya no
 reconoce (`permiso_denegado` al leer sus propios permisos), vuelve al login, que dice por qué
-([permisos.md](permisos.md#capacidades-por-rol-ri-70)). La sesión se
-cierra a los 10 minutos sin actividad (`useInactivityLogout`) y `AppBoot` hace `logout` al arrancar.
+([permisos.md](permisos.md#capacidades-por-rol-ri-70)). En la Handy, también cuando la nube da por
+caducada su sesión personal o su enlace: Rust la cierra y lo avisa con `sesion:caducada`
+([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)). La sesión se
+cierra a los 10 minutos sin actividad (`useInactivityLogout`, que al volver a primer plano o
+recuperar el foco cierra en el acto si ya han pasado) y `AppBoot` hace `logout` al arrancar.
 
 ## CSP
 

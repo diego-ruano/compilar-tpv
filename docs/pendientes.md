@@ -25,7 +25,11 @@ Severidad: 🔴 bloqueante · 🟠 alta · 🟡 media · 🔵 baja
 | [SOCKET-DISPERSION](#socket-dispersion--el-reintento-del-socket-casi-sin-dispersión) | 🔵 | Tras una caída o un despliegue, todos los equipos reconectan a la vez | Sin decidir; hacia los 1.000 negocios |
 | [WIDGET-LOGO](#widget-logo--el-widget-de-reservas-no-enseña-el-logo) | 🔵 | El widget de reservas no enseña el logo del negocio | Sin hacer: pide una ruta pública nueva |
 | [TRASLADO-CORREO](#traslado-correo--el-correo-del-traslado-se-repite-en-cada-reintento) | 🔵 | El correo «tu licencia ha cambiado de equipo» sale otra vez en cada reintento reconocido del traslado, sin tope | Lo decide el responsable |
-| [SEC-SESION](#sec-sesion--sesión-personal-verificable-en-el-worker-y-la-autoría-ri-28-aud) | 🟡 | El Worker autentica al dispositivo, sin sesión personal verificable; con RI-28-AUD (autoría de apertura/líneas y tareas ajenas) | Aplazado; se hacen juntos más adelante |
+| [FK-FIRMAS](#fk-firmas--cobros-y-cierres-con-fk-a-usuarios-en-una-carrera-de-borrado) | 🟡 | Los cobros y los cierres de caja apuntan a `Usuarios` con FK: un cobro sin red de alguien a quien borran en el otro lado no se replica | Sin decidir |
+| [SEC-FICHA-AJENA](#sec-ficha-ajena--la-ficha-de-otro-por-su-usuario) | 🔵 | Cualquiera con sesión lee el `ID_Trabajador` de otro usuario (`GET /v1/trabajadores/by-usuario/:id`) | Sin decidir |
+| [SEC-EDITAR-FICHA](#sec-editar-ficha--la-main-edita-el-usuario-que-dicen-los-argumentos) | 🔵 | Editar una ficha en la Main cambia el usuario que dicen los argumentos, no el de la ficha | Sin decidir |
+| [IMG-PRIMERA](#img-primera--la-primera-subida-de-una-imagen-gana) | 🔵 | La primera subida de una imagen gana: quien conozca la clave antes puede ocuparla | Aceptado; sin decidir si se cierra |
+| [SEC-AVISOS](#sec-avisos--lo-libre-de-un-aviso-que-crea-una-handy) | 🔵 | El cuerpo y el destinatario de los avisos que crea una Handy siguen libres | Sin decidir |
 | [FABLE-E](#fable-e--sin-nonce-en-el-device-proof) | 🔵 | Sin nonce anti-repetición en el device-proof | Aplazado |
 | [LOGIN-04](#login-04--el-hash-del-pin-se-puede-romper-offline) | 🔵 | El hash del PIN se puede romper offline | Aplazado |
 | [LIC-02](#lic-02--sin-certificate-pinning) | 🔵 | Sin *certificate pinning* del host de la API | Aplazado |
@@ -140,35 +144,47 @@ antes de redactar esa información.
 
 ## Seguridad
 
-### SEC-SESION · Sesión personal verificable en el Worker, y la autoría (RI-28-AUD)
+### SEC-FICHA-AJENA · La ficha de otro por su usuario
 
-Aplazado explícitamente; se hace junto con RI-28-AUD, más adelante. Los permisos personales y las
-atribuciones se comprueban en Rust, tanto Main como Handy. El Worker sigue autenticando el
-dispositivo con JWT + device-proof: los IDs de usuario que recibe desde un adaptador son
-atribuciones del cliente, **no prueba de una sesión personal**. No dar por resuelta la autorización
-por trabajador del servidor.
+`GET /v1/trabajadores/by-usuario/:id` lleva sólo `conSesion()`: cualquier persona con sesión en una
+Handy sabe el `ID_Trabajador` de cualquier usuario, y el comando de la Main
+(`trabajadores_get_trabajador_id_by_usuario`) no tiene gate. La pantalla sólo lo pide con el usuario
+de la sesión (Trabajadores, el cuadrante de quien no gestiona horarios), y lo que devuelve es un
+identificador, no la ficha. Qué decidir: dejarlo así o que conteste por la persona de la sesión, sin
+id en el camino, como `GET /v1/trabajadores/permisos`.
 
-Al retomarlo: emitir la sesión tras verificar el PIN con LOGIN-01; ligarla a tenant, dispositivo y
-usuario; mantener la credencial en Rust; comprobar usuario activo, permisos y propiedad del recurso
-en middleware/casos de uso; establecer caducidad y revocación al cerrar sesión o modificar permisos.
-No confiar en el rol ni en el autor enviados en el cuerpo. Adaptar login, puertos/HTTP, Worker,
-contratos y pruebas de suplantación y revocación. La Main debe conservar su funcionamiento offline,
-y la sincronización de fondo y los flujos de arranque/recuperación no dependen de una sesión personal.
+### SEC-EDITAR-FICHA · La Main edita el usuario que dicen los argumentos
 
-**RI-28-AUD · La autoría y la administración de tareas.** Aplazado por decisión de producto. **No
-incluye las correcciones originales de RI-28**: las atribuciones existentes y los movimientos
-manuales de stock deben obtener su autor de la sesión Rust; un trabajador solo puede finalizar su
-propia asignación. Pendiente:
+`update_trabajador` (`tpv-infra-sqlite/src/trabajadores.rs`) actualiza `Usuarios` con el
+`id_usuario` que trae `TrabajadorUpdateInput`, no con el de la ficha que se edita: una petición que
+cruce la ficha de uno con el usuario de otro cambia el rol, el estado o el PIN del segundo. En la
+nube no pasa: `PUT /v1/trabajadores/:id` saca el usuario de la ficha del camino dentro de cada
+sentencia. En la Main es local y con el gate de administrador. Qué decidir: sacarlo también de la
+ficha en la Main (y quitar `id_usuario` del DTO) o dejarlo.
 
-- Registrar por separado el usuario que abrió una comanda y el que creó cada línea. El responsable
-  de la comanda puede cambiar; su autor original debe permanecer inmutable. Esto requiere columnas,
-  dominio/puertos, contratos, SQLite, HTTP, Worker y pruebas de replicación. No implica un historial
-  completo de ediciones y borrados.
-- Permitir al administrador finalizar una asignación de otro trabajador, registrando el actor real
-  separado del destinatario. El administrador ya ve el listado global y las asignaciones; falta la
-  acción en esa vista. Cada finalización afecta a una asignación, no a todos los destinatarios.
-- Los trabajadores no pueden delegar ni actuar en nombre de otro. Comprobar autorización sobre el
-  recurso y conservar quién realizó la acción también al replicar, reintentar y recuperar una copia.
+### SEC-AVISOS · Lo libre de un aviso que crea una Handy
+
+`AVISOS_DE_LA_HANDY` (`notificaciones.permisos.ts`) fija de cada aviso que puede crear una Handy
+su tipo, su permiso, su clave y lo que la Main pone fijo ([permisos.md](arquitectura/permisos.md#capacidades-por-rol-ri-70)).
+Lo que lleva el dato de la acción queda libre: el cuerpo de `reserva_nueva` y de los avisos de
+tareas, los valores del payload de una reserva y la persona a la que va un aviso de tarea. Con el
+permiso de esa acción y un cliente modificado, se puede mandar un aviso de tarea con otro texto a
+cualquier usuario, o uno de reserva con un cuerpo inventado. Qué decidir: si basta, o si la nube
+compone ella esos avisos desde la escritura que los provoca (y la Handy deja de mandarlos).
+
+### IMG-PRIMERA · La primera subida de una imagen gana
+
+Subir una imagen (`PUT /v1/images/*`) no pide persona, sólo el enlace de la Handy, así que no pisa
+una clave que ya existe: con otros bytes contesta 409 `imagen_ya_subida`
+([worker.md](arquitectura/worker.md#imágenes)). Queda una carrera: un aparato con el
+enlace vigente que conozca la clave antes de que suba la imagen de verdad (la fila con su
+`Ruta_Imagen` puede replicarse antes que la imagen) la ocupa con la suya. La de verdad recibe
+entonces el 409, la cola la aparta y avisa (`image_upload_rejected`), y se arregla volviendo a
+elegir la imagen en su ficha, que estrena otra clave. Reemplazar una imagen exige siempre otra
+clave: la app ya lo hace. Sin probar en producción que R2 respete `If-None-Match: *` en el PUT (lo
+cumple en local, y la consulta previa deja la sobrescritura sólo en una carrera). Qué decidir: si se
+acepta, o si la subida pide persona y el permiso de la carpeta, como borrar, a costa de que la cola
+no pueda subir tras el logout.
 
 ### FABLE-E · Sin nonce en el device-proof
 
@@ -204,6 +220,13 @@ PBKDF2-HMAC-SHA256, 100.000 iteraciones, sal de 16 bytes por usuario (`tpv-domai
 Handy. Con un PIN de 4 cifras (10⁴ candidatos), probarlos todos contra un hash cuesta décimas de
 segundo en una GPU de consumo.
 
+Para eso hay que leer el hash. Está en `data.db` de la Main y en la base del negocio en la nube, que
+sólo se vuelca a la Main (`/v1/sync/*`, `soloLaMain`). A una Handy no le llega por ninguna ruta ni
+por el socket, que sólo lleva avisos de qué ha cambiado
+([sincronizacion.md](arquitectura/sincronizacion.md#servicio-de-avisos-de-la-handy)). La sesión
+personal guarda una huella del hash (sha256 de `Sin_PIN:Password_Hash`), que sin el hash, y con él la
+sal, no sirve para probar PIN.
+
 - 100.000 es el techo de `crypto.subtle` en Cloudflare Workers, no del plan: subirlo no se puede, y a
   600.000 tampoco cambiaría nada con ese espacio de claves.
 - Lo que movería la aguja, por coste: **PIN más largo** para administradores (el dominio exige
@@ -213,7 +236,7 @@ segundo en una GPU de consumo.
 - El ataque online ya lo corta el bloqueo escalado (LOGIN-01), y el rehash al iniciar sesión
   (`tpv-infra-sqlite/src/login.rs`) migraría los hashes solos si cambia el esquema.
 
-Aplazado: exige primero acceso de lectura a la base del tenant.
+Aplazado: exige primero leer `data.db` de la Main o la base del negocio en la nube.
 
 ### LIC-02 · Sin certificate pinning
 
@@ -358,6 +381,21 @@ poner la marca.
 ---
 
 ## Datos
+
+### FK-FIRMAS · Cobros y cierres con FK a Usuarios, en una carrera de borrado
+
+`Pagos.ID_Usuario_Cobrador` y `Anulado_Por`, y `Cierres_Caja.ID_Usuario` y `Reabierto_Por`,
+llevan `REFERENCES Usuarios(ID_Usuario)`. `HISTORIA_DEL_TRABAJADOR` impide borrar a quien tiene
+algo de eso **en el lado que lo ve**, pero no a quien lo tiene sólo en el otro. Cobrar y cerrar la
+caja es de la Main: si cobra sin red a nombre de Pepe, recién dado de alta y sin nada más en la nube,
+y mientras tanto un administrador lo elimina desde una Handy, en la nube Pepe no tiene historia y se
+borra. Al volver la red, el `INSERT` del cobro choca con la FK, la nube lo rechaza para siempre y la
+operación de la Main se aparta, con lo que cuelga de ella. Es la carrera que se quitó en las
+autorías de RI-28-AUD (`Abierta_Por`, `Anadida_Por` y `Finalizada_Por` van sin FK, como
+`ID_Usuario_Cocinero`: [esquema.md](arquitectura/esquema.md)). Aquí pesa más: es un cobro. Qué
+decidir: quitar esas FK (en la `0001` mientras no haya negocios en producción, o con una migración
+que reconstruya las dos tablas), o escribir la firma con `CASE WHEN EXISTS (…) THEN ? END` en los
+dos lados, o aceptarlo (eliminar a alguien con la Main sin red es raro).
 
 ### DB-14 · Retención y archivado
 

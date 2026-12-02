@@ -16,6 +16,8 @@ import { describe, expect, it } from "vitest";
 import casosJson from "../../../crates/tpv-domain/src/validacion_casos.json?raw";
 import { negocioPatchSchema } from "../src/domains/configuracion/configuracion.schemas";
 import { punchSchema } from "../src/domains/login/login.schemas";
+import { crearCodigoSchema } from "../src/domains/pairing/pairing.schemas";
+import { finalizarAsignacionSchema } from "../src/domains/tareas/tareas.schemas";
 import {
 	createLoteSchema,
 	guardarCategoriaIngredienteSchema,
@@ -128,6 +130,10 @@ const VALIDADORES: Record<string, (entrada: Entrada) => Promise<Resultado>> = {
 	},
 	// SEC-SESION (9.8): el fichaje, que lleva también la casilla del turno partido (o sólo ella).
 	fichaje: (e) => validarConMensaje(punchSchema, e),
+	// RI-28-AUD: finalizar la asignación de otro; la tarea va en el camino y quien la finaliza, en la sesión.
+	finalizar_asignacion: (e) => validarConMensaje(finalizarAsignacionSchema, e),
+	// SEC-SESION: las horas del enlace del código de vinculación (`/v1/pair/create`).
+	codigo_vinculacion: (e) => validarConMensaje(crearCodigoSchema, e),
 };
 
 describe("la validación del worker cuadra con la tabla compartida", () => {

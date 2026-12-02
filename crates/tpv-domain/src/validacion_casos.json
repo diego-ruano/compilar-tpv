@@ -490,5 +490,32 @@
       { "nombre": "un tipo en blanco y sin turno partido", "cambios": { "tipo": " " }, "acepta": false, "mensaje": "Falta si es entrada o salida." },
       { "nombre": "un tipo que no es entrada ni salida", "cambios": { "tipo": "descanso", "turno_partido": true }, "acepta": false, "mensaje": "Tipo inválido (usa 'entrada' o 'salida')" }
     ]
+  },
+  "finalizar_asignacion": {
+    "//": "RI-28-AUD: el cuerpo de finalizar la asignación de otro, `id_trabajador` (el destinatario). La tarea va en el camino y quien la finaliza sale de la sesión, así que no se prueban aquí. Main: `validar_finalizacion` (tpv-domain/src/tareas.rs); worker: `finalizarAsignacionSchema`.",
+    "base": { "id_trabajador": "w1" },
+    "casos": [
+      { "nombre": "la base es válida", "cambios": {}, "acepta": true, "queda": { "id_trabajador": "w1" } },
+      { "nombre": "el trabajador con espacios alrededor", "cambios": { "id_trabajador": "  w1 " }, "acepta": true, "queda": { "id_trabajador": "w1" } },
+      { "nombre": "un U+FEFF no es un espacio para str::trim: se queda", "cambios": { "id_trabajador": "﻿w1" }, "acepta": true, "queda": { "id_trabajador": "﻿w1" } },
+      { "nombre": "sin trabajador", "cambios": { "id_trabajador": "" }, "acepta": false, "mensaje": "Falta el trabajador." },
+      { "nombre": "el trabajador en blanco", "cambios": { "id_trabajador": "   " }, "acepta": false, "mensaje": "Falta el trabajador." },
+      { "nombre": "el trabajador sólo con un U+0085, que str::trim quita", "cambios": { "id_trabajador": "\u0085" }, "acepta": false, "mensaje": "Falta el trabajador." },
+      { "nombre": "un null (la Main ni lo deserializa; el worker, con la misma frase)", "cambios": { "id_trabajador": null }, "acepta": false, "mensaje": "Falta el trabajador." },
+      { "nombre": "un número no se convierte en texto (la Main ni lo deserializa)", "cambios": { "id_trabajador": 5 }, "acepta": false, "mensaje": "Falta el trabajador." }
+    ]
+  },
+  "codigo_vinculacion": {
+    "//": "SEC-SESION: las horas del enlace que manda la Main al crear un código de vinculación (`/v1/pair/create`). Main: `pair_create` las pasa por `horas_enlace_validas` (tpv-domain/src/configuracion.rs) antes de mandarlas; worker: `crearCodigoSchema`. Sin ellas (o `null`) el worker pone 8, pero la Main siempre las manda.",
+    "base": { "horas_enlace": 8 },
+    "casos": [
+      { "nombre": "la base es válida", "cambios": {}, "acepta": true, "queda": { "horas_enlace": 8 } },
+      { "nombre": "una hora", "cambios": { "horas_enlace": 1 }, "acepta": true, "queda": { "horas_enlace": 1 } },
+      { "nombre": "un mes", "cambios": { "horas_enlace": 720 }, "acepta": true, "queda": { "horas_enlace": 720 } },
+      { "nombre": "cero horas", "cambios": { "horas_enlace": 0 }, "acepta": false, "mensaje": "Las horas del enlace van de 1 a 720." },
+      { "nombre": "negativas", "cambios": { "horas_enlace": -1 }, "acepta": false, "mensaje": "Las horas del enlace van de 1 a 720." },
+      { "nombre": "más de un mes", "cambios": { "horas_enlace": 721 }, "acepta": false, "mensaje": "Las horas del enlace van de 1 a 720." },
+      { "nombre": "con decimales", "cambios": { "horas_enlace": 7.5 }, "acepta": false, "mensaje": "Las horas del enlace van de 1 a 720." }
+    ]
   }
 }

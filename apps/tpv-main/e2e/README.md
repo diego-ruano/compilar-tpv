@@ -24,7 +24,7 @@ corre antes de cada versión ([publicar-version.md](../../../docs/guias/publicar
 | Recorrido | Fichero | Qué hace |
 |---|---|---|
 | El camino del dinero | `specs/venta.e2e.ts` | Equipo nuevo → modo TPV → **activar una licencia real** → PIN → fichar y entrar → declarar los datos fiscales (la pantalla avisa de que faltan) → categoría y producto con precio, IVA y stock → zona y mesa → en la venta rápida, una nota y un «quitar con −» siguen ahí al volver al ticket (RI-71) → dos líneas → **cobro en efectivo exacto** → el registro de facturación existe, es `F2` y su número es el del ticket → el ticket dice lo que su factura y una reimpresión saca el mismo → la segunda venta expide la factura siguiente → **cierre de caja con descuadre 0** |
-| La Main y la Handy | `specs/handy.e2e.ts` | La Main enseña el código → una Handy de Android recién instalada se configura como Handy y lo escribe → la Main acepta la solicitud → el administrador entra en la Handy → la Handy apunta una caña en la mesa → a la Main le llega por la nube y la cobra → la Handy ve la mesa libre → la Main da de alta una camarera **sin PIN** y entra en la Handy sin teclear nada |
+| La Main y la Handy | `specs/handy.e2e.ts` | La Main enseña el código → una Handy de Android recién instalada se configura como Handy y lo escribe → la Main acepta la solicitud (la Handy queda habilitada las horas del enlace) → el administrador entra en la Handy (abre su sesión personal en la nube) → la Handy apunta una caña en la mesa → a la Main le llega por la nube y la cobra → la Handy ve la mesa libre → la Main da de alta una camarera **sin PIN** y entra en la Handy sin teclear nada |
 | Copias, 1 | `specs/copias-1-copia.e2e.ts` | Crea algo más, espera a que la nube lo tenga todo y guarda una copia |
 | Copias, 2 | `specs/copias-2-recuperar.e2e.ts` | Con la base rota: la app arranca igual y ofrece recuperar; la copia ilegible se aparta con la base rota y no se ofrece (AUD-06); restaura la buena, reconcilia y abre el login |
 | Copias, 3 | `specs/copias-3-nube.e2e.ts` | Con la base rota otra vez: **«Recuperar el estado actual de la nube»**, sin copia local (el volcado de la recuperación) |
@@ -113,7 +113,10 @@ APK, arranca Appium (su salida, en `target/e2e/appium.log`) y lo para al termina
 - **La tanda estrena un equipo y una licencia, y los recorridos se los pasan.** Un fallo arrastra a los de
   detrás: en un informe rojo, el que importa es **el primero**.
 - **Con la nube encendida**, como se vende. Con el worker desplegado por detrás del esquema, la tanda falla
-  (en las copias, que esperan a que suba todo): tras un cambio de esquema, redesplegar antes.
+  (en las copias, que esperan a que suba todo): tras un cambio de esquema, redesplegar antes. Lo mismo
+  con la Handy, que trabaja contra la nube: con un worker anterior al APK (sin la sesión personal ni el
+  enlace de SEC-SESION), el recorrido falla en cuanto la Handy pide una ruta que ese worker no tiene o
+  que pide de otra forma.
 - **Cada recorrido declara qué hay que hacerle al equipo** (`RECETAS` en `wdio.conf.ts`: nuevo, el de
   antes, el de antes roto, con copia mala) y se hace en `beforeSession`, con la app cerrada (en Windows
   SQLite tiene la base cogida).
