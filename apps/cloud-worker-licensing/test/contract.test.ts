@@ -19,7 +19,7 @@ import { buildApplyBatch } from "../src/durableObjects/tenantHub.lote";
 import { clienteLocal, GuardaIncumplida, loteEnBruto } from "../src/durableObjects/tenantHub.sqlite";
 
 import { createCliente, updateCliente } from "../src/domains/clientes/clientes.commands";
-import { FRASES_FICHAJE, punchEntrada, punchSalida, punchTurnoPartido } from "../src/domains/login/login.commands";
+import { FRASES_FICHAJE, USUARIO_NO_ENCONTRADO, punchEntrada, punchSalida, punchTurnoPartido } from "../src/domains/login/login.commands";
 import { getOpenPunch, hoy, parteSiguiente } from "../src/domains/login/login.queries";
 import {
 	anularPago,
@@ -399,6 +399,8 @@ import casoLoginQuitarSinFichaje from "../../../tests/contract/casos/login/punch
 import goldenLoginQuitarSinFichaje from "../../../tests/contract/golden/login/punch_quitar_partido_sin_fichaje.json";
 import casoLoginMarcarNoche from "../../../tests/contract/casos/login/punch_marcar_partido_turno_noche.json";
 import goldenLoginMarcarNoche from "../../../tests/contract/golden/login/punch_marcar_partido_turno_noche.json";
+import casoLoginUsuarioInactivo from "../../../tests/contract/casos/login/punch_entrada_usuario_inactivo.json";
+import goldenLoginUsuarioInactivo from "../../../tests/contract/golden/login/punch_entrada_usuario_inactivo.json";
 import casoHorGuardar from "../../../tests/contract/casos/horarios/guardar_asignacion.json";
 import goldenHorGuardar from "../../../tests/contract/golden/horarios/guardar_asignacion.json";
 import casoHorDelete from "../../../tests/contract/casos/horarios/delete_asignacion.json";
@@ -611,6 +613,7 @@ const CASOS = [
 	{ nombre: "login_punch_quitar_partido_con_parte_2", caso: casoLoginQuitarConParte2, golden: goldenLoginQuitarConParte2 },
 	{ nombre: "login_punch_quitar_partido_sin_fichaje", caso: casoLoginQuitarSinFichaje, golden: goldenLoginQuitarSinFichaje },
 	{ nombre: "login_punch_marcar_partido_turno_noche", caso: casoLoginMarcarNoche, golden: goldenLoginMarcarNoche },
+	{ nombre: "login_punch_entrada_usuario_inactivo", caso: casoLoginUsuarioInactivo, golden: goldenLoginUsuarioInactivo },
 	{ nombre: "horarios_guardar_asignacion", caso: casoHorGuardar, golden: goldenHorGuardar },
 	{ nombre: "horarios_delete_asignacion", caso: casoHorDelete, golden: goldenHorDelete },
 ];
@@ -1224,10 +1227,12 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 				aplicar(hub, sql, built);
 				expect(rechazo, "el worker escribió lo que la Main rechaza").toBeUndefined();
 			} catch (e) {
-				// Lo que la Main rechaza con `conflict`, aquí lo rechaza la guarda del lote, con su frase.
-				if (!(rechazo === "conflict" && e instanceof GuardaIncumplida && e.message === FRASES_FICHAJE.partidoConSegundaParte)) {
-					throw e;
-				}
+				// Lo que la Main rechaza con `conflict` o `not_found`, aquí lo rechaza la guarda del lote,
+				// con su frase: la casilla con segunda parte, o quien ya no está activo (FK-FIRMAS).
+				const esperado =
+					(rechazo === "conflict" && e instanceof GuardaIncumplida && e.message === FRASES_FICHAJE.partidoConSegundaParte) ||
+					(rechazo === "not_found" && e instanceof GuardaIncumplida && e.message === USUARIO_NO_ENCONTRADO);
+				if (!esperado) throw e;
 			}
 			return;
 		}

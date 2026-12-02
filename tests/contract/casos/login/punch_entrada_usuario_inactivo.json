@@ -1,0 +1,18 @@
+{
+  "descripcion": "FK-FIRMAS: fichar a quien ya no está activo (retirado, o dado de baja en el otro lado) no entra, ni el fichaje ni su casilla del turno partido. La FK de Fichajes a Usuarios ya no lo para: lo rechaza una comprobación dentro de la escritura, en la Main antes de escribir y en el worker como guarda del lote, y los dos con not_found.",
+  "comando": "login.punch",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno', 'Inactivo');"
+  ],
+  "entrada": {
+    "rechazo": "not_found",
+    "id_usuario": "user-1",
+    "tipo": "entrada",
+    "turno_partido": true
+  },
+  "snapshot": {
+    "Fichajes": "SELECT ID_Usuario, Parte FROM Fichajes",
+    "Fichaje_Dia": "SELECT ID_Usuario, Turno_Partido FROM Fichaje_Dia"
+  }
+}

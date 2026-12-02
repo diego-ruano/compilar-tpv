@@ -341,7 +341,9 @@ loginRoutes.post("/punch", sinSesion("fichar es antes de entrar; lo protege el P
 	const record = await tenantQuery(c, (db) =>
 		q.getLoginRecord(db, datos.id_usuario),
 	);
-	if (!record) return c.json({ error: "Usuario no encontrado" }, 404);
+	// La frase de la Main (`punch`), la misma que la de la guarda del lote (FK-FIRMAS), que cubre a
+	// quien se borra o se retira entre esta lectura y el lote.
+	if (!record) return c.json({ error: cmd.USUARIO_NO_ENCONTRADO }, 404);
 	const pendiente = setupPendiente(c, record);
 	if (pendiente) return pendiente;
 	if (!entraSinPin(record)) {

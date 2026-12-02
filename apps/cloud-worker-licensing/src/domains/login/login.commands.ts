@@ -54,6 +54,28 @@ function guarda(sql: string, args: unknown[], frase: string) {
 	return { kind: "guard", sql, args, error: frase, status: 409 };
 }
 
+/** Lo que dice la Main (`exigir_usuario_activo`) de quien no existe o no está activo: un 404. */
+export const USUARIO_NO_ENCONTRADO = "Usuario no encontrado o inactivo";
+
+/**
+ * FK-FIRMAS · Quien ficha existe y está activo, dentro del lote y delante de todo lo demás, como en la
+ * Main (`exigir_usuario_activo`, en `tpv-infra-sqlite/src/login.rs`). `Fichajes.ID_Usuario` y
+ * `Fichaje_Dia.ID_Usuario` van sin FK (el fichaje que la Main escribió sin red de alguien que aquí se
+ * acaba de borrar tiene que entrar al replicar), así que la red que hacía la FK al fichar aquí es esta
+ * guarda: entre la lectura de la ruta y el lote, otra escritura ha podido borrarlo o retirarlo
+ * (retirado es `Estado = 'Inactivo'`). Una guarda no se replica: como condición de la sentencia, la
+ * Main la volvería a evaluar con sus datos y tiraría el fichaje sin decir nada.
+ */
+function guardaDelUsuario(usuario: string) {
+	return {
+		kind: "guard",
+		sql: "SELECT EXISTS (SELECT 1 FROM Usuarios WHERE ID_Usuario = ?1 AND Estado = 'Activo');",
+		args: [usuario],
+		error: USUARIO_NO_ENCONTRADO,
+		status: 404,
+	};
+}
+
 /**
  * SEC-SESION (9.8) · La casilla del turno partido del día `fecha` (el `$ref` del paso `value` del
  * comando), en el lote del fichaje y DELANTE de sus guardas: marcar «Partido» al fichar la segunda
@@ -115,6 +137,7 @@ export function punchTurnoPartido(input: {
 			payload: {
 				steps: [
 					{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+					guardaDelUsuario(usuario),
 					...pasosDelTurnoPartido(usuario, partido),
 				],
 			},
@@ -141,6 +164,7 @@ export function punchEntrada(input: {
 		// El día de la jornada, con el resultado: el reintento lo recupera aunque llegue pasada la
 		// medianoche, y la ruta devuelve el estado de ESE día.
 		{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+		guardaDelUsuario(usuario),
 		// SEC-SESION (9.8): la casilla antes que las guardas, que ya la ven como queda.
 		...pasosDelTurnoPartido(usuario, partido),
 		// En el orden en que lo mira la Main. RI-05: el abierto que bloquea puede ser de ayer.
@@ -201,6 +225,7 @@ export function punchSalida(input: {
 	const partido = input.turno_partido ?? null;
 	const steps: any[] = [
 		{ kind: "value", saveAs: "fecha", sql: "SELECT ?1;", args: [fecha] },
+		guardaDelUsuario(usuario),
 		// SEC-SESION (9.8): la casilla antes que las guardas, como en la Main.
 		...pasosDelTurnoPartido(usuario, partido),
 		// Sin jornada en curso: si la salida la acaba de fichar otro equipo, se dice eso, y no que

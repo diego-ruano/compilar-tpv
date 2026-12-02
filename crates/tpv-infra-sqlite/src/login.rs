@@ -498,6 +498,29 @@ async fn escribir_turno_partido<C: Writer>(
     Ok(())
 }
 
+/// FK-FIRMAS: quien ficha existe y está activo, mirado dentro de la escritura del fichaje y antes de
+/// escribir nada. `Fichajes.ID_Usuario` y `Fichaje_Dia.ID_Usuario` van sin FK (el fichaje que el otro
+/// lado escribió de alguien que aquí se acaba de borrar tiene que entrar al replicar), así que la red
+/// que hacía la FK al fichar aquí es esta consulta: entre la del PIN, con el cerrojo de lectura, y la
+/// escritura, otra escritura ha podido borrarlo o retirarlo (retirado es `Estado = 'Inactivo'`).
+///
+/// No va como condición en las sentencias que suben: la nube la volvería a evaluar con sus datos y
+/// tiraría el fichaje sin decir nada. En el worker es la guarda del lote (`guardaDelUsuario` en
+/// `login.commands.ts`), con la misma frase.
+async fn exigir_usuario_activo<C: Reader>(conn: &C, id_usuario: &str) -> AppResult<()> {
+    let mut rows = conn
+        .query(
+            "SELECT 1 FROM Usuarios WHERE ID_Usuario = ?1 AND Estado = 'Activo' LIMIT 1;",
+            vec![Value::Text(id_usuario.to_string())],
+        )
+        .await
+        .map_err(db_err)?;
+    if rows.next().await.map_err(db_err)?.is_none() {
+        return Err(AppError::not_found("Usuario no encontrado o inactivo"));
+    }
+    Ok(())
+}
+
 /// El fichaje (`tipo`: `entrada` o `salida`) y, con él o sin él, la casilla del turno partido, en
 /// una sola transacción: si algo no toca, no queda nada (SEC-SESION 9.8).
 ///
@@ -522,6 +545,8 @@ pub(crate) async fn exec_punch<C: Writer>(
     let hora_evento = now_iso();
 
     let res: AppResult<PunchStatus> = conn.transaccion(async {
+        exigir_usuario_activo(conn, id_usuario).await?;
+
         let Some(tipo) = tipo else {
             // Sólo la casilla: la de la jornada en curso, o la de hoy.
             let Some(partido) = turno_partido else {
@@ -1417,6 +1442,97 @@ mod tests_fichajes_colgados {
         }
 
         assert_eq!(estado(&db, "olvidada").await, ("ABIERTO".into(), 0));
+    }
+
+    const SIN_USUARIO: &str = "Usuario no encontrado o inactivo";
+
+    /// FK-FIRMAS: sin la FK de `Fichajes.ID_Usuario` y `Fichaje_Dia.ID_Usuario`, lo que impide
+    /// fichar a quien se acaba de borrar o retirar entre la comprobación del PIN y la escritura es la
+    /// de la propia escritura: se rechaza con la frase de siempre y no escribe ni sube nada, ni el
+    /// fichaje ni la casilla del turno partido.
+    #[tokio::test]
+    async fn no_ficha_quien_ya_no_existe_o_no_esta_activo() {
+        for quitar in [
+            "DELETE FROM Usuarios WHERE ID_Usuario = 'u1';",
+            "UPDATE Usuarios SET Estado = 'Inactivo' WHERE ID_Usuario = 'u1';",
+            "UPDATE Usuarios SET Estado = 'Inactivo', Archivado_En = '2000-01-01 00:00:00' WHERE ID_Usuario = 'u1';",
+        ] {
+            let (db, _dir) = db_con_usuario().await;
+            {
+                let w = db.write().await;
+                w.raw().execute(quitar, Vec::<Value>::new()).await.unwrap();
+            }
+
+            for r in [
+                fichar(&db, "entrada", None).await,
+                fichar(&db, "entrada", Some(true)).await,
+                fichar(&db, "salida", Some(false)).await,
+                marcar(&db, true).await,
+            ] {
+                match r {
+                    Err(AppError::NotFound(m)) => assert_eq!(m, SIN_USUARIO, "{quitar}"),
+                    otro => panic!("{quitar}: {otro:?}"),
+                }
+            }
+            assert_eq!(jornada(&db).await, (None, vec![]), "{quitar}: no escribe nada");
+            assert_eq!(outbox(&db).await, 0, "{quitar}: no sube nada");
+        }
+    }
+
+    /// La salida de una jornada que ya estaba abierta tampoco entra si quien la abrió ya no está: la
+    /// jornada sigue abierta (la cerrará el auto-cierre como incidencia), sin una salida que nadie
+    /// puede haber fichado.
+    #[tokio::test]
+    async fn la_salida_de_quien_se_acaba_de_retirar_no_entra() {
+        let (db, _dir) = db_con_usuario().await;
+        fichar(&db, "entrada", None).await.unwrap();
+        {
+            let w = db.write().await;
+            w.raw()
+                .execute("UPDATE Usuarios SET Estado = 'Inactivo' WHERE ID_Usuario = 'u1';", Vec::<Value>::new())
+                .await
+                .unwrap();
+        }
+        let antes = outbox(&db).await;
+
+        match fichar(&db, "salida", None).await {
+            Err(AppError::NotFound(m)) => assert_eq!(m, SIN_USUARIO),
+            otro => panic!("{otro:?}"),
+        }
+        assert_eq!(jornada(&db).await, (None, vec![(1, false)]), "la jornada sigue abierta");
+        assert_eq!(outbox(&db).await, antes);
+
+        // Vuelto a activar, ficha como siempre.
+        {
+            let w = db.write().await;
+            w.raw()
+                .execute("UPDATE Usuarios SET Estado = 'Activo' WHERE ID_Usuario = 'u1';", Vec::<Value>::new())
+                .await
+                .unwrap();
+        }
+        fichar(&db, "salida", None).await.unwrap();
+        assert_eq!(jornada(&db).await, (None, vec![(1, true)]));
+        assert_eq!(outbox(&db).await, antes + 1);
+    }
+
+    /// Por la puerta de verdad (`punch`, con el PIN), quien no está activo se queda en la consulta
+    /// del PIN con la misma frase: la de la escritura sólo cubre la carrera entre las dos.
+    #[tokio::test]
+    async fn punch_de_un_usuario_retirado_dice_lo_mismo() {
+        let (db, _dir) = db_con_usuario().await;
+        {
+            let w = db.write().await;
+            w.raw()
+                .execute("UPDATE Usuarios SET Estado = 'Inactivo' WHERE ID_Usuario = 'u1';", Vec::<Value>::new())
+                .await
+                .unwrap();
+        }
+        let repo = SqliteLoginRepository::new(db.clone());
+        match repo.punch("u1", "1234", Some("entrada"), None).await {
+            Err(AppError::NotFound(m)) => assert_eq!(m, SIN_USUARIO),
+            otro => panic!("{otro:?}"),
+        }
+        assert_eq!(jornada(&db).await, (None, vec![]));
     }
 }
 

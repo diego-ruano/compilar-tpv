@@ -16,6 +16,7 @@ import {
 	punchEntrada,
 	punchSalida,
 	punchTurnoPartido,
+	USUARIO_NO_ENCONTRADO,
 } from "../src/domains/login/login.commands";
 import { buildApplyBatch } from "../src/durableObjects/tenantHub.lote";
 import { GuardaIncumplida, loteEnBruto } from "../src/durableObjects/tenantHub.sqlite";
@@ -170,8 +171,11 @@ describe("SEC-SESION (9.8) · la casilla del turno partido", () => {
 		expect(replicated).toHaveLength(1);
 		expect(replicated[0].sql).toMatch(/INSERT INTO Fichaje_Dia/);
 		expect(replicated[0].sql).toMatch(/NOT EXISTS/);
-		// La guarda decide en el lote y no viaja.
-		expect(middle.filter((s: any) => s.guarda)).toHaveLength(1);
+		// Las guardas deciden en el lote y no viajan: la de quien ficha (FK-FIRMAS) y la de la casilla.
+		expect(middle.filter((s: any) => s.guarda).map((s: any) => s.guarda.error)).toEqual([
+			USUARIO_NO_ENCONTRADO,
+			FRASES_FICHAJE.partidoConSegundaParte,
+		]);
 	});
 
 	it("la petición que firma el reintento lleva la casilla sólo si viene", () => {

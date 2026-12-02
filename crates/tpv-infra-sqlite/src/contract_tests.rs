@@ -435,6 +435,7 @@ casos_de_contrato! {
     login__punch_quitar_partido_con_parte_2,
     login__punch_quitar_partido_sin_fichaje,
     login__punch_marcar_partido_turno_noche,
+    login__punch_entrada_usuario_inactivo,
     horarios__copiar_semana,
     horarios__set_predeterminado_desde_semana,
     horarios__marcar_libre,
