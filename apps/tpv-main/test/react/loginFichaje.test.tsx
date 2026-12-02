@@ -236,6 +236,26 @@ it("la réplica a mitad de la primera lectura no ofrece «Fichar entrada» a qui
     expect(screen.queryByText("Cargando...")).toBeNull();
 });
 
+it("si la primera lectura falla después de que la de la réplica haya traído el fichaje, éste se queda", async () => {
+    backend.estados.set("u-ana", conEntrada());
+    const pendientes: Array<{ seguir: () => void; fallar: (e: unknown) => void }> = [];
+    backend.pausaEstado = () => new Promise<void>((seguir, fallar) => pendientes.push({ seguir, fallar }));
+    pintarLogin();
+    await elegir("Ana");
+    await waitFor(() => expect(pendientes).toHaveLength(1));
+
+    llegaCambio(["fichajes"]);
+    await waitFor(() => expect(pendientes).toHaveLength(2));
+    // La de la réplica trae el fichaje; la de la selección sigue en vuelo («Cargando...» hasta que vuelva).
+    await act(async () => pendientes[1].seguir());
+
+    // La de la selección, ya atrás, falla: ni borra lo que trajo la otra ni lo avisa.
+    await act(async () => pendientes[0].fallar({ code: "internal", message: "La base no contesta." }));
+    await screen.findAllByRole("button", { name: "Fichar salida" });
+    expect(screen.queryByText("Cargando...")).toBeNull();
+    expect(screen.queryByText("No se pudo comprobar el fichaje")).toBeNull();
+});
+
 it("si no se puede leer el fichaje, ofrece fichar en vez de quedarse en «Cargando...»", async () => {
     backend.pausaEstado = () => Promise.reject({ code: "internal", message: "La base no contesta." });
     pintarLogin();

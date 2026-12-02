@@ -230,7 +230,11 @@ export default function Login() {
         if (elegido && !arr.some((u) => u.id_usuario === elegido)) setSelectedUserId(null);
     };
 
-    /** El fichaje de `uid`, si cuando llega sigue siendo el seleccionado y lo último pedido. */
+    /**
+     * El fichaje de `uid`, si cuando llega sigue siendo el seleccionado y lo último pedido. Lo que llega
+     * tarde, bien o mal, no toca nada: el fallo de una lectura que otra ya ha dejado atrás no borra lo
+     * que ésa trajo ni se avisa.
+     */
     const releerEstado = async (uid: string) => {
         const turno = ++lecturaEstadoRef.current;
         const vigente = () => turno === lecturaEstadoRef.current && selectedUserIdRef.current === uid;
@@ -238,7 +242,8 @@ export default function Login() {
         try {
             st = await commands.getTodayPunchStatus({ id_usuario: uid });
         } catch (e) {
-            if (vigente()) setEstadoFallido(true);
+            if (!vigente()) return;
+            setEstadoFallido(true);
             throw e;
         }
         if (!vigente()) return;
