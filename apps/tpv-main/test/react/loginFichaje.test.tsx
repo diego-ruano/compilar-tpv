@@ -25,6 +25,8 @@ const { invoke, backend } = vi.hoisted(() => {
         /** Lo que contesta `punch`: el estado nuevo o un error. */
         punch: null as null | ((args: { id_usuario: string; tipo?: string | null; turno_partido?: boolean | null }) => Estado),
         llamadas: [] as { comando: string; args: any }[],
+        /** Si está, cada lectura del fichaje espera a lo que devuelva (y falla si rechaza). */
+        pausaEstado: null as null | (() => Promise<void>),
     };
     const invoke = async (comando: string, args?: any): Promise<unknown> => {
         backend.llamadas.push({ comando, args: args?.args ?? args });
@@ -32,6 +34,7 @@ const { invoke, backend } = vi.hoisted(() => {
             case "list_login_users":
                 return backend.usuarios;
             case "get_today_punch_status":
+                if (backend.pausaEstado) await backend.pausaEstado();
                 return backend.estados.get(args.args.id_usuario);
             case "punch": {
                 if (!backend.punch) throw { code: "internal", message: "sin punch" };
@@ -82,6 +85,7 @@ beforeEach(() => {
     ]);
     backend.punch = null;
     backend.llamadas = [];
+    backend.pausaEstado = null;
     // Cada caso pinta el login desde cero: sin la lista que dejó el anterior (SEC-SESION).
     olvidarUsuariosDelLogin();
 });
@@ -205,6 +209,39 @@ it("la entrada fichada en otro equipo cambia el botón a «Fichar salida» (TRA-
     llegaCambio(["fichajes"]);
     await screen.findAllByRole("button", { name: "Fichar salida" });
     // Sin pasar por «Cargando...» mientras relee.
+    expect(screen.queryByText("Cargando...")).toBeNull();
+});
+
+it("la réplica a mitad de la primera lectura no ofrece «Fichar entrada» a quien ya la fichó", async () => {
+    // Lo vio la tanda E2E al volver a entrar en un equipo mientras bajaban sus cambios: la lectura de
+    // la selección quedaba atrás por la de la réplica, «Cargando...» se apagaba sin estado y, hasta que
+    // llegaba la segunda, el botón decía «Fichar entrada».
+    backend.estados.set("u-ana", conEntrada());
+    const pendientes: Array<() => void> = [];
+    backend.pausaEstado = () => new Promise<void>((seguir) => pendientes.push(seguir));
+    pintarLogin();
+    await elegir("Ana");
+    await waitFor(() => expect(pendientes).toHaveLength(1));
+
+    llegaCambio(["fichajes"]);
+    await waitFor(() => expect(pendientes).toHaveLength(2));
+
+    // Vuelve la de la selección, que ya no es la última: no pinta nada y el fichaje sigue sin saberse.
+    await act(async () => pendientes[0]());
+    expect(screen.queryAllByRole("button", { name: "Fichar entrada" })).toHaveLength(0);
+    expect(screen.getAllByText("Cargando...").length).toBeGreaterThan(0);
+
+    await act(async () => pendientes[1]());
+    await screen.findAllByRole("button", { name: "Fichar salida" });
+    expect(screen.queryByText("Cargando...")).toBeNull();
+});
+
+it("si no se puede leer el fichaje, ofrece fichar en vez de quedarse en «Cargando...»", async () => {
+    backend.pausaEstado = () => Promise.reject({ code: "internal", message: "La base no contesta." });
+    pintarLogin();
+    await elegir("Ana");
+    await screen.findByText("No se pudo comprobar el fichaje");
+    await screen.findAllByRole("button", { name: "Fichar entrada" });
     expect(screen.queryByText("Cargando...")).toBeNull();
 });
 

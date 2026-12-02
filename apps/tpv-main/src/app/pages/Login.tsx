@@ -130,7 +130,15 @@ export default function Login() {
     }, [pin]);
 
     const [punchStatus, setPunchStatus] = useState<PunchStatus | null>(null);
-    const [loadingPunch, setLoadingPunch] = useState(false);
+    const [leyendoFichaje, setLoadingPunch] = useState(false);
+    // La última lectura del fichaje del elegido falló: sin estado, se ofrece fichar igual (el backend
+    // decide), en vez de quedarse en «Cargando...».
+    const [estadoFallido, setEstadoFallido] = useState(false);
+    // Con un usuario elegido y sin su estado, el fichaje se está comprobando aunque la lectura que lo
+    // pidió ya haya vuelto: una relectura por la réplica (`useSyncSignal`) la deja atrás (su turno ya
+    // no es el último) y el estado llega con la siguiente. Sin esto, entre una y otra la pantalla
+    // ofrecía «Fichar entrada» a quien ya la tenía fichada.
+    const loadingPunch = leyendoFichaje || (selectedUserId !== null && punchStatus === null && !estadoFallido);
     // SEC-SESION (9.8): la casilla del turno partido es de la pantalla hasta que la guarda un fichaje,
     // que la lleva en su misma escritura y con el mismo PIN. `null`: la del servidor.
     const [turnoLocal, setTurnoLocal] = useState<boolean | null>(null);
@@ -225,9 +233,17 @@ export default function Login() {
     /** El fichaje de `uid`, si cuando llega sigue siendo el seleccionado y lo último pedido. */
     const releerEstado = async (uid: string) => {
         const turno = ++lecturaEstadoRef.current;
-        const st = await commands.getTodayPunchStatus({ id_usuario: uid });
-        if (turno !== lecturaEstadoRef.current || selectedUserIdRef.current !== uid) return;
+        const vigente = () => turno === lecturaEstadoRef.current && selectedUserIdRef.current === uid;
+        let st: PunchStatus;
+        try {
+            st = await commands.getTodayPunchStatus({ id_usuario: uid });
+        } catch (e) {
+            if (vigente()) setEstadoFallido(true);
+            throw e;
+        }
+        if (!vigente()) return;
         setPunchStatus(st);
+        setEstadoFallido(false);
     };
 
     useEffect(() => {
@@ -274,6 +290,7 @@ export default function Login() {
         olvidarPin();
         setIsSubmitting(false);
         setPunchStatus(null);
+        setEstadoFallido(false);
         setTurnoLocal(null);
 
         if (!selectedUserId) return;
