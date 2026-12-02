@@ -111,7 +111,7 @@ async fn seed_admin_if_empty(conn: &Connection, aprovisionado: bool) -> AppResul
         "#,
         vec![
             // UUID FIJO (no aleatorio): debe coincidir con el admin que siembra la nube, o la
-            // Handy referenciaría un admin que la Main no tiene → FOREIGN KEY al sincronizar.
+            // Handy referenciaría un admin que la Main no tiene (ver `ADMIN_USUARIO_ID`).
             Value::Text(ADMIN_USUARIO_ID.to_string()),
             Value::Text(id_admin),
             Value::Text("admin@local".to_string()),

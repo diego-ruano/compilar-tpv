@@ -4,6 +4,7 @@ import { normalizada, textoABuscar } from "../../lib/busqueda";
 import { nuevoId } from "../../lib/ids";
 import { recortar } from "../../lib/texto";
 import { planConsumo, type PlanConsumo } from "../inventario/consumo";
+import { pasaPorCocina } from "../mesas/mesas.queries";
 import type { Base } from "../../lib/sql";
 
 import type {
@@ -173,7 +174,9 @@ export async function listComandas(db: Base, limit: number): Promise<ComandaBarr
 					LEFT JOIN Productos pr ON pr.ID_Producto = dc.ID_Producto
 					LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = pr.ID_Categoria
 					WHERE dc.ID_Comanda = c.ID_Comanda
-						AND COALESCE(cat.Pasa_Cocina,0) = 1
+						-- FK-FIRMAS: lo mismo que el tablero de cocina, también con la línea de un
+						-- producto que ya no existe.
+						AND ${pasaPorCocina("dc", "pr", "cat")} = 1
 						AND COALESCE(dc.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
 				),0) AS Pendientes_Cocina,
 				COALESCE((
@@ -202,10 +205,10 @@ export async function lineas(
 			SELECT
 				dc.ID_Detalle AS ID_Detalle,
 				dc.ID_Comanda AS ID_Comanda,
-				-- Un producto retirado del catalogo deja esta columna a NULL (ON DELETE SET NULL),
-				-- pero en el DTO ID_Producto es un String, no un Option: un null aqui hace que la
-				-- Handy no pueda deserializar la respuesta y se quede sin PODER ABRIR la comanda
-				-- entera por una sola linea huerfana. La Main ya devuelve "" en ese caso.
+				-- Una linea puede no tener producto (ID_Producto NULL), pero en el DTO ID_Producto es
+				-- un String, no un Option: un null aqui hace que la Handy no pueda deserializar la
+				-- respuesta y se quede sin PODER ABRIR la comanda entera por una sola linea. La Main
+				-- ya devuelve "" en ese caso.
 				COALESCE(dc.ID_Producto, '') AS ID_Producto,
 				COALESCE(dc.Cantidad,1) AS Cantidad,
 				COALESCE(dc.Precio_Unitario,0) AS Precio_Unitario,

@@ -14,7 +14,8 @@ import { hashPin } from "../domains/login/login.crypto";
 /**
  * UUID FIJO: debe coincidir con el admin que siembra la Main (`ADMIN_USUARIO_ID` en
  * `crates/tpv-infra-sqlite/src/util.rs`). Si difiere, la Handy referencia un admin que la Main no
- * tiene y los fichajes y las comandas revientan con FOREIGN KEY al sincronizar.
+ * tiene: sus fichajes, comandas y líneas (sin FK por FK-FIRMAS) llegan a la Main con un id sin
+ * nombre, y lo que sí lleva FK a `Usuarios` (su ficha de trabajador) revienta al sincronizar.
  */
 const ADMIN_USUARIO_ID = "00000000-0000-7000-8000-000000000501";
 

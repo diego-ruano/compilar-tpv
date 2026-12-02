@@ -475,10 +475,11 @@ mod tests {
         assert_eq!(sucios(&db).await, ["2026-03-02"]);
         limpiar_marcas(&db).await;
 
-        // Borrar un producto del catálogo deja sus líneas sin él (ON DELETE SET NULL).
+        // Borrar un producto del catálogo no toca sus líneas: `Detalle_Comanda.ID_Producto` va sin
+        // FK (FK-FIRMAS), así que ningún día cambia y no hay nada que rehacer. El resumen guarda el
+        // id y el nombre de la línea, y la lectura saca el nombre del catálogo o, sin él, de la línea.
         ejecutar(&db, "DELETE FROM Productos WHERE ID_Producto = 'agua';").await;
-        assert_eq!(sucios(&db).await, ["2026-03-02", "2026-03-07"]);
-        limpiar_marcas(&db).await;
+        assert!(sucios(&db).await.is_empty(), "{:?}", sucios(&db).await);
 
         // Borrar una comanda se lleva sus cobros (ON DELETE CASCADE); sus líneas van antes.
         ejecutar(&db, "DELETE FROM Detalle_Comanda WHERE ID_Comanda = 'c2';").await;

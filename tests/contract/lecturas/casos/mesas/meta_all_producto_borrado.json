@@ -1,0 +1,15 @@
+{
+  "descripcion": "FK-FIRMAS: lo pendiente de cocina de cada mesa cuenta tambien la linea de un producto que ya no existe (Detalle_Comanda.ID_Producto va sin FK), con el mismo criterio que el tablero de cocina: sin producto, pasa por cocina si se anadio con Estado_Cocina. En la mesa hay un plato huerfano pendiente (cuenta), una bebida huerfana con Estado_Cocina NULL (no cuenta), un plato huerfano ya PREPARADO (no cuenta) y una linea sin producto (ID_Producto NULL, no cuenta, como antes). Las cuatro siguen por cobrar.",
+  "lectura": "mesas.meta_all",
+  "seed": [
+    "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 10, 20, 'rect', 120, 70);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, Fecha_Hora_Apertura, Estado) VALUES ('com-1', 'MESA', 'mesa-1', '2026-05-10 12:00:00', 'Abierta');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-plato', 'com-1', 'prod-borrado', 'Croquetas de la casa', 2, 750, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-bebida', 'com-1', 'bebida-borrada', 'Vermut', 1, 300, NULL);",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-listo', 'com-1', 'prod-borrado', 'Croquetas de la casa', 1, 750, 'PREPARADO');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-sin', 'com-1', NULL, 'Sin producto', 1, 100, 'PENDIENTE');"
+  ],
+  "omitir": ["minutosPara", "proximo_cambio_s"],
+  "entrada": {}
+}

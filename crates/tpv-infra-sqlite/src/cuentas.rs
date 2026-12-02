@@ -1520,7 +1520,8 @@ mod tests_anulacion {
         "UPDATE Business_Settings SET CIF = 'B12345674', Razon_Social = 'Bar de Pruebas SL'
            WHERE ID = 1;",
         // El rol Administrador lo siembran ya las migraciones; aquí sólo hace falta el usuario que
-        // firma la anulación (`Anulado_Por` es una FK y el CHECK lo exige).
+        // firma la anulación (el CHECK de `Pagos` exige `Anulado_Por`, que va sin FK por FK-FIRMAS:
+        // con su usuario, la firma tiene nombre).
         "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
            VALUES ('u1', '00000000-0000-7000-8000-000000000001', 'jefe@bar.example', 'x', 'Marta');",
         "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona', 'Salon');",
@@ -2211,7 +2212,8 @@ mod tests_lineas_devueltas {
 
     const VENTA_BARRA: &[&str] = &[
         // El rol Administrador lo siembran ya las migraciones; aquí sólo hace falta el usuario que
-        // firma la anulación (`Anulado_Por` es una FK y el CHECK lo exige).
+        // firma la anulación (el CHECK de `Pagos` exige `Anulado_Por`, que va sin FK por FK-FIRMAS:
+        // con su usuario, la firma tiene nombre).
         "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
            VALUES ('u1', '00000000-0000-7000-8000-000000000001', 'jefe@bar.example', 'x', 'Marta');",
         "INSERT INTO Categorias_Producto (ID_Categoria, Nombre) VALUES ('cat', 'Bebidas');",
@@ -2324,7 +2326,8 @@ mod tests_arqueo_ciego {
 
     const DOS_COBROS_EN_EFECTIVO: &[&str] = &[
         // El rol Administrador lo siembran ya las migraciones; aquí sólo hace falta el usuario que
-        // firma la anulación (`Anulado_Por` es una FK y el CHECK lo exige).
+        // firma la anulación (el CHECK de `Pagos` exige `Anulado_Por`, que va sin FK por FK-FIRMAS:
+        // con su usuario, la firma tiene nombre).
         "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
            VALUES ('u1', '00000000-0000-7000-8000-000000000001', 'jefe@bar.example', 'x', 'Marta');",
         "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado)
@@ -3466,7 +3469,8 @@ mod tests_apertura_cajon {
         assert_eq!(ids.len(), 3, "los ids se están repitiendo");
     }
 
-    /// Roles + un usuario, que es lo mínimo para que la FK de `Aperturas_Cajon` esté contenta.
+    /// Roles + un usuario, el que firma la apertura del cajón (`Aperturas_Cajon.ID_Usuario` va sin
+    /// FK por FK-FIRMAS, pero así la firma tiene nombre).
     const UN_USUARIO: &[&str] = &[
         "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol', 'camarero');",
         "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)

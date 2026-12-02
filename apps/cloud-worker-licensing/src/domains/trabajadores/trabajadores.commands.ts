@@ -548,7 +548,10 @@ export function setPredeterminadoDesdeSemana(
  * es plan (turnos de hoy en adelante, el horario predeterminado, tareas pendientes) no cuenta.
  * RI-28-AUD: también lo que firmó en otras filas: las comandas que abrió (`Abierta_Por`), las líneas
  * que añadió aunque la comanda sea de otro (`Anadida_Por`) y las tareas que finalizó a otros
- * (`Finalizada_Por`).
+ * (`Finalizada_Por`). FK-FIRMAS: salvo los turnos pasados y las tareas propias, que cuelgan de
+ * `Trabajadores` con FK, todas estas columnas van sin FK (una fila escrita en el otro lado sin red
+ * entra aunque aquí lo hayan borrado), así que lo que impide borrarlo teniéndolas es esta lista, no
+ * el esquema: borrarlo las dejaría con un id sin nombre.
  */
 const HISTORIA_DEL_TRABAJADOR = `(EXISTS (SELECT 1 FROM Fichajes WHERE ID_Usuario = ?2)
 	OR EXISTS (SELECT 1 FROM Pagos WHERE ID_Usuario_Cobrador = ?2 OR Anulado_Por = ?2 OR ID_Trabajador_Cobrador = ?1)

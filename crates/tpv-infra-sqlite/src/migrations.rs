@@ -500,14 +500,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SEC-SESION / RI-28-AUD: la 0001 tiene las horas del enlace de la Handy (con su CHECK, y el
-    /// valor por defecto en la fila que nace con ella) y la autoría de comandas, líneas y tareas SIN FK
-    /// a `Usuarios`: si un lado borra a un usuario mientras el otro, sin red, escribe una autoría suya,
-    /// la fila tiene que entrar al replicar (con la FK, la línea y el cobro que cuelga de ella se
-    /// rechazaban para siempre en la nube o se quedaban en cuarentena en la Main). Lo mismo comprueba
-    /// el worker en el SQLite del DO (`tenantMigrations.test.ts`).
+    /// FK-FIRMAS (con RI-28-AUD y SEC-SESION): la 0001 deja SIN FK las firmas (quien cobra, anula,
+    /// cierra, reabre, rectifica, abre el cajón, mueve caja o stock, abre la comanda, añade o cocina la
+    /// línea, ficha o finaliza la tarea) y el producto y el lote de lo que se vende. Un lado borra de
+    /// verdad a un usuario, un trabajador o un producto sólo si allí no tiene historia, pero el otro
+    /// (la Main sin red, o la nube desde una Handy) puede haber escrito ya una fila que lo nombra, y
+    /// con la FK esa fila no entraba nunca al replicar: la nube la apartaba para siempre y la Main se
+    /// quedaba en cuarentena. Aquí se comprueba que ninguna de esas columnas lleva FK, que una fila de
+    /// cada tabla afectada entra apuntando a quien ya no existe y que `foreign_key_check` no encuentra
+    /// nada roto; y, de paso, las horas del enlace de la Handy con su CHECK (y el valor por defecto en
+    /// la fila que nace con la 0001). Lo mismo comprueba el worker en el SQLite del DO
+    /// (`tenantMigrations.test.ts`).
     #[test]
-    fn autoria_sin_fk_y_horas_del_enlace_con_su_check() {
+    fn las_firmas_van_sin_fk_y_las_horas_del_enlace_con_su_check() {
         let (conn, dir) = open_temp();
         run(&conn).unwrap();
 
@@ -521,11 +526,33 @@ mod tests {
         }
         conn.execute("UPDATE Business_Settings SET Horas_Enlace_Handy = 720 WHERE ID = 1;", []).unwrap();
 
+        // Las columnas de la nota FK-FIRMAS de la 0001.
         for (tabla, columna) in [
+            ("Pagos", "ID_Usuario_Cobrador"),
+            ("Pagos", "Anulado_Por"),
+            ("Pagos", "ID_Trabajador_Cobrador"),
+            ("Movimientos_Caja", "ID_Usuario"),
+            ("Movimientos_Caja", "ID_Trabajador"),
+            ("Comandas", "ID_Trabajador"),
             ("Comandas", "Abierta_Por"),
+            ("Detalle_Comanda", "ID_Producto"),
             ("Detalle_Comanda", "Anadida_Por"),
+            ("Detalle_Comanda", "ID_Usuario_Cocinero"),
+            ("Lote_Consumos", "ID_Lote"),
+            ("Cierres_Caja", "ID_Usuario"),
+            ("Cierres_Caja", "Reabierto_Por"),
+            ("Cierre_Rectificaciones", "ID_Usuario"),
+            ("Aperturas_Cajon", "ID_Usuario"),
+            ("Movimientos_Stock", "ID_Usuario"),
+            ("Fichajes", "ID_Usuario"),
+            ("Fichaje_Dia", "ID_Usuario"),
             ("Tarea_Asignaciones", "Finalizada_Por"),
         ] {
+            let columnas = scalar_i64(
+                &conn,
+                &format!("SELECT COUNT(*) FROM pragma_table_info('{tabla}') WHERE name = '{columna}';"),
+            );
+            assert_eq!(columnas, 1, "{tabla}.{columna} existe");
             let fks = scalar_i64(
                 &conn,
                 &format!("SELECT COUNT(*) FROM pragma_foreign_key_list('{tabla}') WHERE \"from\" = '{columna}';"),
@@ -533,21 +560,48 @@ mod tests {
             assert_eq!(fks, 0, "{tabla}.{columna} no lleva FK");
         }
 
-        // La carrera: una autoría de un usuario que en este lado ya no existe entra igual, y la línea
-        // (de la que colgaría el cobro) también.
+        // La carrera: el otro lado escribió estas filas con un usuario ('u-borrado'), un trabajador
+        // ('t-borrado'), un producto ('p-borrado') y un lote ('lote-borrado') que en este lado ya no
+        // existen. Entran todas, también la línea de la que cuelga el cobro y el cobro mismo.
         conn.execute_batch(
             "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
                VALUES ('u-luis', '00000000-0000-7000-8000-000000000004', 'luis@bar', 'x', 'Luis');
              INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('t', 'u-luis');
-             INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Abierta_Por)
-               VALUES ('c', 'BARRA', '2030-01-01 12:00:00', 'u-borrado');
-             INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, Nombre_Producto, Cantidad, Precio_Unitario, Anadida_Por)
-               VALUES ('d', 'c', 'Cafe', 1, 130, 'u-borrado');
+             INSERT INTO Productos (ID_Producto, Nombre, Precio_Venta) VALUES ('p', 'Leche', 100);
+             INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, ID_Trabajador, Abierta_Por)
+               VALUES ('c', 'BARRA', '2030-01-01 12:00:00', 't-borrado', 'u-borrado');
+             INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad,
+                 Precio_Unitario, Estado_Cocina, Fecha_Hora_Cocina, ID_Usuario_Cocinero, Anadida_Por)
+               VALUES ('d', 'c', 'p-borrado', 'Cafe', 1, 130, 'PREPARADO', '2030-01-01 12:05:00',
+                 'u-borrado', 'u-borrado');
+             INSERT INTO Pagos (ID_Pago, ID_Comanda, Fecha_Hora, Metodo_Pago, Importe_Total, Tipo,
+                 ID_Usuario_Cobrador, ID_Trabajador_Cobrador)
+               VALUES ('pa', 'c', '2030-01-01 12:10:00', 'Efectivo', 130, 'COBRO', 'u-borrado', 't-borrado');
+             INSERT INTO Pago_Detalles (ID_Pago, ID_Detalle) VALUES ('pa', 'd');
+             INSERT INTO Lote_Consumos (ID_Detalle, ID_Lote, ID_Pago, Cantidad) VALUES ('d', 'lote-borrado', 'pa', 1);
+             INSERT INTO Pagos (ID_Pago, ID_Comanda, Fecha_Hora, Metodo_Pago, Importe_Total, Tipo,
+                 ID_Usuario_Cobrador, Estado, Anulado_En, Anulado_Por, Motivo_Anulacion, Motivo_Baja)
+               VALUES ('pb', 'c', '2030-01-01 12:11:00', 'Tarjeta', 130, 'COBRO', 'u-luis', 'ANULADO',
+                 '2030-01-01 12:12:00', 'u-borrado', 'Mesa equivocada', 'ERROR');
+             INSERT INTO Movimientos_Caja (ID_Movimiento, Fecha_Hora, Tipo, ID_Pago, ID_Usuario, ID_Trabajador,
+                 Importe, Metodo_Pago)
+               VALUES ('mc', '2030-01-01 12:10:00', 'COBRO', 'pa', 'u-borrado', 't-borrado', 130, 'Efectivo');
+             INSERT INTO Aperturas_Cajon (ID_Apertura, ID_Usuario, Fecha) VALUES ('ac', 'u-borrado', '2030-01-01 12:13:00');
+             INSERT INTO Cierres_Caja (ID_Cierre, Fecha_Hora, ID_Usuario, Reabierto_En, Reabierto_Por)
+               VALUES ('ci', '2030-01-01 23:00:00', 'u-borrado', '2030-01-01 23:30:00', 'u-borrado');
+             INSERT INTO Cierre_Rectificaciones (ID_Rectificacion, ID_Cierre, Fecha_Hora, ID_Usuario, Descripcion,
+                 Esperado_Antes, Esperado_Despues, Descuadre_Antes, Descuadre_Despues)
+               VALUES ('r', 'ci', '2030-01-02 10:00:00', 'u-borrado', 'Gasto corregido', 0, 0, 0, 0);
+             INSERT INTO Movimientos_Stock (ID_Movimiento, ID_Producto, Tipo, Delta, Stock_Resultante, ID_Usuario, Fecha)
+               VALUES ('ms', 'p', 'AJUSTE', -1, 0, 'u-borrado', '2030-01-01 12:00:00');
+             INSERT INTO Fichajes (ID_Fichaje, ID_Usuario, Fecha, Parte, Hora_Entrada, Estado)
+               VALUES ('f', 'u-borrado', '2030-01-01', 1, '2030-01-01 08:00:00', 'ABIERTO');
+             INSERT INTO Fichaje_Dia (ID_Usuario, Fecha, Turno_Partido) VALUES ('u-borrado', '2030-01-01', 0);
              INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('ta', 'Barrer', '2030-01-01');
              INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por)
                VALUES ('ta', 't', '2030-01-01', 'FINALIZADA', '2030-01-01', 'u-borrado');",
         )
-        .expect("una autoría de un usuario que ya no existe entra");
+        .expect("una fila firmada por quien ya no existe entra");
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check;"), 0);
 
         drop(conn);

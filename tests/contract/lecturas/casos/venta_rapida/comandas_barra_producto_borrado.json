@@ -1,0 +1,16 @@
+{
+  "descripcion": "FK-FIRMAS: Pendientes_Cocina de un ticket de barra cuenta tambien la linea de un producto que ya no existe (Detalle_Comanda.ID_Producto va sin FK), con el mismo criterio que el tablero de cocina: sin producto, pasa por cocina si tiene Estado_Cocina (la venta rapida la anade siempre 'PENDIENTE'). El ticket tiene un plato que sigue en el catalogo (cuenta), una linea huerfana pendiente (cuenta), una huerfana ya PREPARADO (no cuenta) y una sin producto (ID_Producto NULL, no cuenta, como antes).",
+  "lectura": "venta_rapida.comandas_barra",
+  "seed": [
+    "INSERT INTO Categorias_Producto (ID_Categoria, Nombre, Pasa_Cocina) VALUES ('cat-cocina', 'Platos', 1);",
+    "INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta) VALUES ('prod-plato', 'cat-cocina', 'Tortilla', 900);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado, Total_Comanda) VALUES ('com-barra', 'BARRA', '2026-05-10 12:00:00', 'Abierta', 2400);",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-plato', 'com-barra', 'prod-plato', 'Tortilla', 1, 900, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-borrado', 'com-barra', 'prod-borrado', 'Croquetas de la casa', 1, 750, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-listo', 'com-barra', 'prod-borrado', 'Croquetas de la casa', 1, 650, 'PREPARADO');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-sin', 'com-barra', NULL, 'Sin producto', 1, 100, 'PENDIENTE');"
+  ],
+  "entrada": {
+    "limit": 50
+  }
+}

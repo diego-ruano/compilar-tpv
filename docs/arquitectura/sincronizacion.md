@@ -976,7 +976,10 @@ permiso para reparar, después del resumen y antes de comparar nada (`cuarentena
   que se borra, hijas primero, y después lo que se escribe, padres primero. Si todo entra, la
   cuarentena se borra en la misma transacción y se informa (`INFO`, con su `op_id`); la hija cuyo
   padre estaba en otra cuarentena entra en cuanto entra la del padre. Sin ninguna, la guarda deja
-  reparar y el contraste repara en esa misma pasada.
+  reparar y el contraste repara en esa misma pasada. Un padre que aquí falta y no está en ninguna
+  cuarentena (una mesa que aquí se borró y arriba se conservó porque una Handy abrió en ella una
+  comanda) no se trae, y esa cuarentena se queda
+  ([FK-PADRES](../pendientes.md#fk-padres--las-reparaciones-no-llevan-los-padres-que-faltan)).
 - **Un valor único que se cruzan dos filas se trae aparcándolo** (SYNC-38), como en la
   convergencia ([arriba](#el-orden-de-la-nube-manda-sync-29), `aparcar.rs`): con dos filas o más de
   una tabla, cada una aparca antes los valores únicos que cambia, en la misma transacción, y su

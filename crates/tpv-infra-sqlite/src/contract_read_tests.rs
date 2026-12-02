@@ -293,6 +293,12 @@ lecturas_de_contrato! {
     mesas__buscar_productos_texto_largo,
     mesas__buscar_productos_sin_acentos,
     mesas__cocina_pendiente,
+    // FK-FIRMAS: la línea de un producto que ya no existe sigue en cocina, en el plano y en la
+    // comanda, con el mismo criterio en las cuatro lecturas.
+    mesas__cocina_pendiente_producto_borrado,
+    mesas__meta_all_producto_borrado,
+    mesas__lineas_comanda_producto_borrado,
+    venta_rapida__comandas_barra_producto_borrado,
     venta_rapida__comandas_barra,
     venta_rapida__lineas_comanda,
     venta_rapida__categorias,

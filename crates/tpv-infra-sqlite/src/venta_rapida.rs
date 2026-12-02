@@ -546,7 +546,7 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
                 LEFT JOIN Productos pr ON pr.ID_Producto = dc.ID_Producto
                 LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = pr.ID_Categoria
                 WHERE dc.ID_Comanda = c.ID_Comanda
-                  AND COALESCE(cat.Pasa_Cocina,0)=1
+                  AND {pasa_cocina}=1
                   AND COALESCE(dc.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
               ),0) AS Pendientes_Cocina,
               COALESCE((
@@ -560,7 +560,10 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
               AND EXISTS (SELECT 1 FROM Detalle_Comanda dc WHERE dc.ID_Comanda = c.ID_Comanda)
             ORDER BY datetime(c.Fecha_Hora_Apertura) DESC, c.ID_Comanda DESC
             LIMIT ?1;
-            "#
+            "#,
+            // FK-FIRMAS: lo mismo que el tablero de cocina, también con la línea de un producto
+            // que ya no existe.
+            pasa_cocina = crate::mesas::pasa_cocina!("dc", "pr", "cat"),
         );
 
         let mut rows = db

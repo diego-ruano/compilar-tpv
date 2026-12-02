@@ -351,16 +351,43 @@ async fn read_comanda_by_id<C: Reader>(db: &C, id_comanda: &str) -> AppResult<Op
     }))
 }
 
+/// Si una línea de comanda pasa por cocina, como expresión SQL sobre la línea (`$dc`), su producto
+/// (`$p`) y la categoría de éste (`$cat`), los tres de un `LEFT JOIN`. Es la de la categoría del
+/// producto, como siempre.
+///
+/// FK-FIRMAS: `Detalle_Comanda.ID_Producto` va sin FK, así que una línea puede nombrar un producto
+/// que ya no existe (el otro lado lo borró, porque allí no tenía historia, mientras éste añadía la
+/// línea). Esa línea no puede desaparecer de cocina: para ella vale lo que se decidió al añadirla,
+/// que va en la propia línea. Se añade con `Estado_Cocina` `NULL` si no pasa por cocina y
+/// `'PENDIENTE'` si pasa (`add_detalle`; en el worker, `datosDeLinea`), y la venta rápida la añade
+/// siempre `'PENDIENTE'`. Una línea sin producto (`ID_Producto` `NULL`) no pasa, como antes.
+///
+/// La misma expresión en el worker (`pasaPorCocina`, `mesas.queries.ts`): el tablero, el plano y
+/// las líneas de la comanda tienen que estar de acuerdo, aquí y en la Handy.
+macro_rules! pasa_cocina {
+    ($dc:literal, $p:literal, $cat:literal) => {
+        concat!(
+            "COALESCE(", $cat, ".Pasa_Cocina, ",
+            $dc, ".ID_Producto IS NOT NULL AND ", $p, ".ID_Producto IS NULL AND ",
+            $dc, ".Estado_Cocina IS NOT NULL)"
+        )
+    };
+}
+pub(crate) use pasa_cocina;
+
 /// Las líneas de una comanda con su marca de cobrada. Constante para que `planes::tests` vigile el
 /// plan de ESTA sentencia y no el de una copia (RI-02).
-pub(crate) const SQL_LINEAS_COMANDA: &str = r#"
+pub(crate) const SQL_LINEAS_COMANDA: &str = concat!(
+    r#"
     SELECT
       D.ID_Detalle, D.ID_Comanda, D.ID_Producto,
       COALESCE(D.Cantidad, 1) AS Cantidad,
       COALESCE(D.Precio_Unitario, 0) AS Precio_Unitario,
       D.Notas, D.Estado_Cocina,
       COALESCE(D.Nombre_Producto, P.Nombre, 'Producto') AS Nombre,
-      COALESCE(cat.Pasa_Cocina, 0) AS Pasa_Cocina,
+      "#,
+    pasa_cocina!("D", "P", "cat"),
+    r#" AS Pasa_Cocina,
       D.IVA_Percent,
       CASE WHEN NOT EXISTS (
         SELECT 1 FROM v_lineas_por_cobrar lp WHERE lp.ID_Detalle = D.ID_Detalle
@@ -371,11 +398,16 @@ pub(crate) const SQL_LINEAS_COMANDA: &str = r#"
     LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = P.ID_Categoria
     WHERE D.ID_Comanda = ?1
     ORDER BY D.ID_Detalle ASC;
-"#;
+"#
+);
 
 /// El plano de mesas: pendiente de cobro y de cocina de cada comanda abierta. Constante para que
 /// `planes::tests` vigile el plan de ESTA sentencia (RI-02).
-pub(crate) const SQL_MESAS_META_ALL: &str = r#"
+///
+/// FK-FIRMAS: lo pendiente de cocina cruza con `Productos` por `LEFT JOIN`, como el tablero
+/// ([`SQL_COCINA_PENDIENTE`]): una línea de un producto que ya no existe sigue contando.
+pub(crate) const SQL_MESAS_META_ALL: &str = concat!(
+    r#"
     SELECT
       c.ID_Mesa, c.ID_Comanda,
       (
@@ -391,16 +423,19 @@ pub(crate) const SQL_MESAS_META_ALL: &str = r#"
       (
         SELECT COUNT(*)
         FROM Detalle_Comanda dc
-        JOIN Productos p ON p.ID_Producto = dc.ID_Producto
-        JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
+        LEFT JOIN Productos p ON p.ID_Producto = dc.ID_Producto
+        LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
         WHERE dc.ID_Comanda = c.ID_Comanda
           AND EXISTS (SELECT 1 FROM v_lineas_por_cobrar lp WHERE lp.ID_Detalle = dc.ID_Detalle)
-          AND COALESCE(cat.Pasa_Cocina, 0) = 1
+          AND "#,
+    pasa_cocina!("dc", "p", "cat"),
+    r#" = 1
           AND COALESCE(dc.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
       ) AS Pendientes_Cocina
     FROM Comandas c
     WHERE c.Estado = 'Abierta';
-"#;
+"#
+);
 
 /// Las reservas vivas con mesa, de las que el plano elige la de cada mesa
 /// (`tpv_domain::reservas::reserva_de_cada_mesa`). El mismo texto que `SQL_RESERVAS_DEL_PLANO` en el
@@ -426,13 +461,18 @@ pub(crate) const SQL_RESERVAS_DEL_PLANO: &str = r#"
 ///
 /// RI-69: la mesa va con `LEFT JOIN` porque un ticket de barra no tiene (`Canal = 'BARRA'`), y
 /// con `JOIN` la comida vendida en barra no llegaba nunca a cocina. Sin mesa, `Numero_Mesa` sale
-/// `NULL` y el tablero la rotula «Barra». `Productos` sí puede ir con `JOIN`: un producto con
-/// líneas de comanda no se borra, se archiva (`SQL_QUITAR_PRODUCTO`).
-pub(crate) const SQL_COCINA_PENDIENTE: &str = r#"
+/// `NULL` y el tablero la rotula «Barra».
+///
+/// FK-FIRMAS: `Productos` también va con `LEFT JOIN`. Un producto con líneas no se borra en el lado
+/// que las tiene (se archiva, `SQL_QUITAR_PRODUCTO`), pero el otro lado puede haberlo borrado
+/// mientras éste añadía la línea, y con un `JOIN` ese plato no llegaba nunca a cocina. Si pasa por
+/// cocina lo dice `pasa_cocina!`, y el nombre, sin producto, sale del de la línea.
+pub(crate) const SQL_COCINA_PENDIENTE: &str = concat!(
+    r#"
     SELECT
       c.ID_Comanda, m.Numero_Mesa, c.Fecha_Hora_Apertura,
       dc.ID_Detalle, COALESCE(dc.Cantidad,1) AS Cantidad,
-      p.Nombre AS Nombre_Producto, dc.Notas,
+      COALESCE(p.Nombre, dc.Nombre_Producto, 'Producto') AS Nombre_Producto, dc.Notas,
       COALESCE(dc.Estado_Cocina,'PENDIENTE') AS Estado_Cocina,
       CASE WHEN NOT EXISTS (
         SELECT 1 FROM v_lineas_por_cobrar lp WHERE lp.ID_Detalle = dc.ID_Detalle
@@ -441,21 +481,26 @@ pub(crate) const SQL_COCINA_PENDIENTE: &str = r#"
     FROM Comandas c
     CROSS JOIN Detalle_Comanda dc ON dc.ID_Comanda = c.ID_Comanda
     LEFT JOIN Mesas m ON m.ID_Mesa = c.ID_Mesa
-    JOIN Productos p ON p.ID_Producto = dc.ID_Producto
-    JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
-    WHERE COALESCE(cat.Pasa_Cocina, 0) = 1
+    LEFT JOIN Productos p ON p.ID_Producto = dc.ID_Producto
+    LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
+    WHERE "#,
+    pasa_cocina!("dc", "p", "cat"),
+    r#" = 1
       AND c.Fecha_Hora_Apertura >= datetime('now','localtime','-2 days')
       AND EXISTS (
         SELECT 1
         FROM Detalle_Comanda dc2
-        JOIN Productos p2 ON p2.ID_Producto = dc2.ID_Producto
-        JOIN Categorias_Producto cat2 ON cat2.ID_Categoria = p2.ID_Categoria
+        LEFT JOIN Productos p2 ON p2.ID_Producto = dc2.ID_Producto
+        LEFT JOIN Categorias_Producto cat2 ON cat2.ID_Categoria = p2.ID_Categoria
         WHERE dc2.ID_Comanda = c.ID_Comanda
-          AND COALESCE(cat2.Pasa_Cocina, 0) = 1
+          AND "#,
+    pasa_cocina!("dc2", "p2", "cat2"),
+    r#" = 1
           AND COALESCE(dc2.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
       )
     ORDER BY c.Fecha_Hora_Apertura ASC, c.ID_Comanda ASC, dc.ID_Detalle ASC;
-"#;
+"#
+);
 
 #[async_trait]
 impl MesasRepository for SqliteMesasRepository {
@@ -2510,5 +2555,98 @@ mod tests_abrir_o_retomar {
             texto(&db, "SELECT Anadida_Por FROM Detalle_Comanda WHERE ID_Detalle = ?1;", &linea.id_detalle).await.as_deref(),
             Some("u2")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_linea_de_un_producto_borrado {
+    //! FK-FIRMAS: `Detalle_Comanda.ID_Producto` va sin FK. Un lado borra un producto que allí no
+    //! tiene historia mientras el otro le añade una línea; al replicar, la línea entra con un id que
+    //! ya no está en `Productos`. Esa línea sigue en cocina, en el plano y en la comanda, y pasa por
+    //! cocina o no según se decidió al añadirla (`pasa_cocina!`).
+
+    use super::*;
+    use crate::db::Db;
+    use crate::venta_rapida::SqliteVentaRapidaRepository;
+    use tpv_application::ports::venta_rapida::VentaRapidaRepository;
+
+    /// Una mesa con un plato y una caña añadidos por el camino real, un ticket de barra con un
+    /// plato, y después los dos productos borrados (lo que llega al replicar el borrado del otro
+    /// lado). Devuelve la base y la comanda de la mesa y la de la barra.
+    async fn con_los_productos_borrados() -> (Arc<Db>, String, String) {
+        let dir = crate::test_temp::dir_temporal("linea_producto_borrado");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(dir.join("data.db").to_str().unwrap()).await.unwrap();
+        db.write()
+            .await
+            .raw()
+            .execute_batch(
+                "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('z1', 'Salon');
+                 INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height)
+                   VALUES ('m1', 'z1', '1', 4, 0, 0, 'rect', 80, 80);
+                 INSERT INTO Categorias_Producto (ID_Categoria, Nombre, Pasa_Cocina) VALUES ('platos', 'Platos', 1);
+                 INSERT INTO Categorias_Producto (ID_Categoria, Nombre, Pasa_Cocina) VALUES ('bebidas', 'Bebidas', 0);
+                 INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta) VALUES ('croquetas', 'platos', 'Croquetas', 750);
+                 INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta) VALUES ('cana', 'bebidas', 'Caña', 200);",
+            )
+            .await
+            .unwrap();
+
+        let mesas = SqliteMesasRepository::new(db.clone());
+        let mesa = mesas
+            .abrir_comanda(AbrirComandaData { id_mesa: "m1".into(), id_trabajador_o_usuario: None, id_reserva: None, abierta_por: None })
+            .await
+            .unwrap()
+            .unwrap()
+            .id_comanda;
+        mesas.add_linea_comanda(&mesa, "croquetas", 2.0, None, None).await.unwrap();
+        mesas.add_linea_comanda(&mesa, "cana", 1.0, None, None).await.unwrap();
+
+        let vr = SqliteVentaRapidaRepository::new(db.clone());
+        let barra = vr.create_comanda_barra(None, false, None).await.unwrap();
+        vr.add_linea_comanda(&barra, "croquetas", 1.0, None).await.unwrap();
+
+        db.write()
+            .await
+            .raw()
+            .execute_batch("DELETE FROM Productos WHERE ID_Producto IN ('croquetas', 'cana');")
+            .await
+            .unwrap();
+        (db, mesa, barra)
+    }
+
+    #[tokio::test]
+    async fn el_plato_sigue_en_cocina_con_su_nombre_y_la_bebida_no() {
+        let (db, mesa, barra) = con_los_productos_borrados().await;
+        let cocina = SqliteMesasRepository::new(db).kitchen_list_today_pending().await.unwrap();
+        let de = |c: &str| cocina.iter().filter(|r| r.id_comanda == c).map(|r| r.nombre_producto.as_str()).collect::<Vec<_>>();
+        assert_eq!(de(&mesa), vec!["Croquetas"], "el plato de la mesa, y la caña no: {cocina:?}");
+        assert_eq!(de(&barra), vec!["Croquetas"], "el de la barra: {cocina:?}");
+    }
+
+    #[tokio::test]
+    async fn el_plano_lo_cuenta_pendiente_de_cocina() {
+        let (db, mesa, _) = con_los_productos_borrados().await;
+        let plano = SqliteMesasRepository::new(db).mesas_meta_all().await.unwrap();
+        let m1 = &plano.mesas["m1"];
+        assert_eq!(m1.id_comanda, mesa);
+        assert_eq!(m1.pendientesCocina, 1, "el plato sí, la caña no");
+        assert_eq!(m1.pendientesPago, 2);
+    }
+
+    #[tokio::test]
+    async fn la_comanda_dice_lo_mismo_que_el_tablero() {
+        let (db, mesa, _) = con_los_productos_borrados().await;
+        let lineas = SqliteMesasRepository::new(db).get_lineas_comanda(&mesa).await.unwrap();
+        let pasa = lineas.iter().map(|l| (l.nombre.as_str(), l.pasa_cocina)).collect::<Vec<_>>();
+        assert_eq!(pasa, vec![("Croquetas", 1), ("Caña", 0)]);
+    }
+
+    #[tokio::test]
+    async fn el_ticket_de_barra_lo_cuenta_pendiente_de_cocina() {
+        let (db, _, barra) = con_los_productos_borrados().await;
+        let tickets = SqliteVentaRapidaRepository::new(db).list_comandas_barra(None).await.unwrap();
+        let t = tickets.iter().find(|t| t.ID_Comanda == barra).expect("el ticket");
+        assert_eq!(t.Pendientes_Cocina, 1);
     }
 }

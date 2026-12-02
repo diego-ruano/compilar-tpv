@@ -134,10 +134,13 @@ async fn dejaria_sin_administrador<C: Reader>(
 ///
 /// RI-28-AUD: también las autorías, aunque sean en lo de otro: las comandas que abrió
 /// (`Comandas.Abierta_Por`), las líneas que añadió (`Detalle_Comanda.Anadida_Por`) y las tareas que
-/// finalizó, propias o ajenas (`Tarea_Asignaciones.Finalizada_Por`). Las tres guardan el usuario sin
-/// FK (una autoría escrita sin red tiene que entrar aunque el otro lado lo haya borrado): borrarlo
-/// las dejaría con un ID sin nombre, así que quien sólo tiene eso se retira, no se borra.
-/// El worker tiene la misma lista (`trabajadores.commands.ts`).
+/// finalizó, propias o ajenas (`Tarea_Asignaciones.Finalizada_Por`).
+///
+/// FK-FIRMAS: todas estas columnas, salvo las de los turnos pasados y las tareas propias (que
+/// cuelgan de `Trabajadores` con FK), van SIN FK, para que una fila escrita en el otro lado sin red
+/// entre aunque aquí lo hayan borrado. Por eso el esquema no impide borrarlo aquí teniéndolas: lo
+/// impide esta lista, porque borrarlo las dejaría con un id sin nombre. Con cualquiera de ellas se
+/// retira, no se borra. El worker tiene la misma lista (`trabajadores.commands.ts`).
 const HISTORIA_DEL_TRABAJADOR: &str = "(EXISTS (SELECT 1 FROM Fichajes WHERE ID_Usuario = ?2) \
     OR EXISTS (SELECT 1 FROM Pagos WHERE ID_Usuario_Cobrador = ?2 OR Anulado_Por = ?2 OR ID_Trabajador_Cobrador = ?1) \
     OR EXISTS (SELECT 1 FROM Comandas WHERE ID_Trabajador = ?1 OR Abierta_Por = ?2) \
@@ -158,8 +161,11 @@ const HISTORIA_DEL_TRABAJADOR: &str = "(EXISTS (SELECT 1 FROM Fichajes WHERE ID_
 /// retirado. Lo que viaja a la nube (o llega de ella) son estas sentencias, y quien las aplica
 /// vuelve a decidir con sus datos: si allí ya tiene historia, se queda retirado.
 ///
-/// Las FK se resuelven a mano y en orden, como `SQL_QUITAR_PRODUCTO`. `Intentos_Login` cae con
-/// `ON DELETE CASCADE`. El worker manda exactamente estas (`SQL_QUITAR_TRABAJADOR` en
+/// Lo que cuelga del trabajador o de su usuario se quita a mano y en orden, como
+/// `SQL_QUITAR_PRODUCTO`: el plan (horario, turnos y tareas pendientes, con FK a `Trabajadores`),
+/// la marca de turno partido de `Fichaje_Dia` (sin FK por FK-FIRMAS, pero sin fichajes no es
+/// historia y no debe quedarse con un id sin nombre) y la ficha de `Trabajadores` (con FK a
+/// `Usuarios`) antes que el usuario. `Intentos_Login` cae con `ON DELETE CASCADE`. El worker manda exactamente estas (`SQL_QUITAR_TRABAJADOR` en
 /// `trabajadores.commands.ts`). Cada sentencia lleva sus argumentos: el trabajador (`T`) o su
 /// usuario (`U`).
 ///

@@ -890,7 +890,8 @@ mod tests {
         v_i64(row.get_value(0).unwrap()).unwrap_or(0)
     }
 
-    /// Quien firma: `Reabierto_Por`, `Movimientos_Caja.ID_Usuario` y la rectificación son FK.
+    /// Quien firma `Reabierto_Por`, `Movimientos_Caja.ID_Usuario` y la rectificación (sin FK por
+    /// FK-FIRMAS, pero así la firma tiene nombre).
     const USUARIO: &str = "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
         VALUES ('u1', '00000000-0000-7000-8000-000000000001', 'jefe@bar.example', 'x', 'Marta');";
 

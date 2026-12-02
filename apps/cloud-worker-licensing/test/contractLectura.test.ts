@@ -171,6 +171,15 @@ import casoMesaBuscar from "../../../tests/contract/lecturas/casos/mesas/buscar_
 import goldenMesaBuscar from "../../../tests/contract/lecturas/golden/mesas/buscar_productos.json";
 import casoMesaCocina from "../../../tests/contract/lecturas/casos/mesas/cocina_pendiente.json";
 import goldenMesaCocina from "../../../tests/contract/lecturas/golden/mesas/cocina_pendiente.json";
+// FK-FIRMAS: la línea de un producto que ya no existe, en cocina, el plano, la comanda y la barra.
+import casoMesaCocinaBorrado from "../../../tests/contract/lecturas/casos/mesas/cocina_pendiente_producto_borrado.json";
+import goldenMesaCocinaBorrado from "../../../tests/contract/lecturas/golden/mesas/cocina_pendiente_producto_borrado.json";
+import casoMesaMetaAllBorrado from "../../../tests/contract/lecturas/casos/mesas/meta_all_producto_borrado.json";
+import goldenMesaMetaAllBorrado from "../../../tests/contract/lecturas/golden/mesas/meta_all_producto_borrado.json";
+import casoMesaLineasBorrado from "../../../tests/contract/lecturas/casos/mesas/lineas_comanda_producto_borrado.json";
+import goldenMesaLineasBorrado from "../../../tests/contract/lecturas/golden/mesas/lineas_comanda_producto_borrado.json";
+import casoVrComandasBorrado from "../../../tests/contract/lecturas/casos/venta_rapida/comandas_barra_producto_borrado.json";
+import goldenVrComandasBorrado from "../../../tests/contract/lecturas/golden/venta_rapida/comandas_barra_producto_borrado.json";
 import casoVrCategorias from "../../../tests/contract/lecturas/casos/venta_rapida/categorias.json";
 import goldenVrCategorias from "../../../tests/contract/lecturas/golden/venta_rapida/categorias.json";
 import casoVrProductos from "../../../tests/contract/lecturas/casos/venta_rapida/productos_por_categoria.json";
@@ -392,6 +401,26 @@ const CASOS = [
 	{ nombre: "mesas_productos_por_categoria", caso: casoMesaProductos, golden: goldenMesaProductos },
 	{ nombre: "mesas_buscar_productos", caso: casoMesaBuscar, golden: goldenMesaBuscar },
 	{ nombre: "mesas_cocina_pendiente", caso: casoMesaCocina, golden: goldenMesaCocina },
+	{
+		nombre: "mesas_cocina_pendiente_producto_borrado",
+		caso: casoMesaCocinaBorrado,
+		golden: goldenMesaCocinaBorrado,
+	},
+	{
+		nombre: "mesas_meta_all_producto_borrado",
+		caso: casoMesaMetaAllBorrado,
+		golden: goldenMesaMetaAllBorrado,
+	},
+	{
+		nombre: "mesas_lineas_comanda_producto_borrado",
+		caso: casoMesaLineasBorrado,
+		golden: goldenMesaLineasBorrado,
+	},
+	{
+		nombre: "venta_rapida_comandas_barra_producto_borrado",
+		caso: casoVrComandasBorrado,
+		golden: goldenVrComandasBorrado,
+	},
 	{ nombre: "venta_rapida_categorias", caso: casoVrCategorias, golden: goldenVrCategorias },
 	{
 		nombre: "venta_rapida_productos_por_categoria",

@@ -85,6 +85,26 @@
 --   * Nube (worker):    el SQLite del TenantHub las trae activadas (RI-06). El runner las apaga
 --                       alrededor de la tanda de migraciones y las vuelve a encender
 --                       (`migrarBase` y `ponerFk` en src/durableObjects/sqliteDelObjeto.ts).
+--
+-- FK-FIRMAS: lo que un lado puede borrar de verdad mientras el otro, sin red o antes de enterarse,
+-- escribe una fila que lo nombra, va SIN FK. Son las firmas (quien cobra, anula, cierra, reabre,
+-- rectifica, abre el cajon, mueve stock o caja, abre la comanda, ficha) y el producto y el lote de
+-- lo que se vende. Al usuario, al trabajador o al producto los borra cada lado solo si alli no
+-- tienen historia (si la tienen, se retiran: HISTORIA_DEL_TRABAJADOR, SQL_QUITAR_PRODUCTO), asi que
+-- en ese lado ninguna fila se queda colgando; pero el otro puede tenerla ya escrita, y con la FK esa
+-- fila -un cobro, un fichaje, una comanda abierta- no entraria nunca al replicar: la nube la aparta
+-- para siempre y la Main se queda en cuarentena. Sin la FK entra y se queda con un id sin nombre
+-- (las lecturas que dan el nombre van por LEFT JOIN). Las columnas: Pagos.ID_Usuario_Cobrador,
+-- Anulado_Por e ID_Trabajador_Cobrador; Movimientos_Caja.ID_Usuario e ID_Trabajador;
+-- Comandas.ID_Trabajador y Abierta_Por; Detalle_Comanda.ID_Producto, Anadida_Por e
+-- ID_Usuario_Cocinero; Lote_Consumos.ID_Lote; Cierres_Caja.ID_Usuario y Reabierto_Por;
+-- Cierre_Rectificaciones.ID_Usuario; Aperturas_Cajon.ID_Usuario; Movimientos_Stock.ID_Usuario;
+-- Fichajes.ID_Usuario; Fichaje_Dia.ID_Usuario; Tarea_Asignaciones.Finalizada_Por. Siguen con FK las
+-- demas: las que no tienen esa carrera (la ficha de su usuario, lo que se borra junto con su padre,
+-- lo que no se borra nunca) y unas pocas que la tienen pero donde quitarla no salvaria nada (la mesa
+-- de una comanda, la zona de una mesa, el turno de un trabajador): lo que les falta esta en
+-- FK-PADRES (docs/pendientes.md). Lo vigila el test de las columnas sin FK de migrations.rs (y su
+-- copia en el worker, tenantMigrations.test.ts).
 
 /* =========================================================
    1. Seguridad y Usuarios
@@ -384,7 +404,8 @@ ON Lotes_Producto(ID_Producto, Fecha_Entrada);
 -- Delta: variacion aplicada a Stock_Disponible (+entrada / -salida).
 -- Stock_Resultante: disponible tras el movimiento (snapshot para reconciliar sin recomputar).
 -- Motivo: texto libre (las Notas del alta/ajuste).
--- ID_Usuario: quien lo hizo (NULLABLE: no siempre disponible en la capa de comando todavia).
+-- ID_Usuario: quien lo hizo (NULLABLE: no siempre disponible en la capa de comando todavia). Sin FK
+-- (FK-FIRMAS, arriba).
 -- Fecha: instante local; el outbox/tenantHub lo congela a literal antes de replicar.
 CREATE TABLE IF NOT EXISTS Movimientos_Stock (
   ID_Movimiento TEXT NOT NULL PRIMARY KEY,
@@ -398,7 +419,6 @@ CREATE TABLE IF NOT EXISTS Movimientos_Stock (
   Fecha DATETIME NOT NULL,
   FOREIGN KEY (ID_Lote) REFERENCES Lotes_Producto(ID_Lote) ON DELETE CASCADE,
   FOREIGN KEY (ID_Producto) REFERENCES Productos(ID_Producto) ON DELETE CASCADE,
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
   CHECK (Tipo IN ('ALTA', 'AJUSTE')),
   CHECK ((ID_Lote IS NULL) <> (ID_Producto IS NULL))
 );
@@ -637,6 +657,14 @@ CREATE TABLE IF NOT EXISTS Reserva_Web_Cierres (
 -- descuadrado para siempre). Quien acredita, resta y reconcilia lee aqui, y la reserva queda solo
 -- como respaldo de una comanda que todavia no se ha cobrado.
 --
+-- RI-28-AUD: quien hizo cada cosa (aqui, en Detalle_Comanda.Anadida_Por y en
+-- Tarea_Asignaciones.Finalizada_Por), como ID de USUARIO (la sesion siempre lo tiene; la ficha de
+-- trabajador puede faltar), igual que Pagos.Anulado_Por y Cierres_Caja.Reabierto_Por. Lo pone quien
+-- escribe, desde la sesion (en la Main la de Rust, en la nube la sesion personal), nunca desde lo
+-- que manda el cliente. Abierta_Por: quien abrio la comanda. Solo en el INSERT: no cambia aunque
+-- cambie el responsable (ID_Trabajador). Las tres van sin FK a Usuarios, como ID_Trabajador (que
+-- seria a Trabajadores) e ID_Usuario_Cocinero (FK-FIRMAS, arriba).
+--
 -- (Los comentarios van FUERA del CREATE TABLE a proposito: el snapshot anti-drift colapsa cada
 --  sentencia a una linea, y un `--` dentro se comeria el resto de la linea.)
 CREATE TABLE IF NOT EXISTS Comandas (
@@ -650,22 +678,10 @@ CREATE TABLE IF NOT EXISTS Comandas (
   Fecha_Hora_Cierre TEXT NULL,
   Total_Comanda INTEGER NOT NULL DEFAULT 0 CHECK (typeof(Total_Comanda) IN ('integer','null')),
   Estado TEXT NOT NULL DEFAULT 'Abierta',
-  -- RI-28-AUD: quien hizo cada cosa (aqui, en Detalle_Comanda.Anadida_Por y en
-  -- Tarea_Asignaciones.Finalizada_Por), como ID de USUARIO (la sesion siempre lo tiene; la ficha de
-  -- trabajador puede faltar), igual que Pagos.Anulado_Por y Cierres_Caja.Reabierto_Por. Lo pone quien
-  -- escribe, desde la sesion (en la Main la de Rust, en la nube la sesion personal), nunca desde lo
-  -- que manda el cliente. Abierta_Por: quien abrio la comanda. Solo en el INSERT: no cambia aunque
-  -- cambie el responsable (ID_Trabajador).
-  -- Las tres van SIN FK a Usuarios, como ID_Usuario_Cocinero: un lado puede borrar de verdad a un
-  -- usuario (alli no tiene historia) mientras el otro, sin red, escribe una autoria suya, y con la FK
-  -- esa fila no entraria al replicar (ni el cobro que cuelga de la linea). Quien tiene autorias en
-  -- un lado no se borra alli (HISTORIA_DEL_TRABAJADOR); la de la carrera se queda como un id sin
-  -- nombre (las lecturas van por LEFT JOIN).
   Abierta_Por TEXT,
   FOREIGN KEY (ID_Mesa) REFERENCES Mesas(ID_Mesa),
   FOREIGN KEY (ID_Reserva) REFERENCES Reservas(ID_Reserva),
   FOREIGN KEY (ID_Cliente) REFERENCES Clientes(ID_Cliente),
-  FOREIGN KEY (ID_Trabajador) REFERENCES Trabajadores(ID_Trabajador) ON DELETE SET NULL,
   CHECK (Canal IN ('MESA', 'BARRA')),
   CHECK (Estado IN ('Abierta', 'Pagada')),
   CHECK ((Canal = 'MESA') = (ID_Mesa IS NOT NULL))
@@ -714,10 +730,15 @@ ON Comandas(Fecha_Hora_Apertura);
 -- reimpresion no puede hacer.
 --
 -- Un producto con lineas no se borra: se archiva (INV-05, RI-54, SQL_QUITAR_PRODUCTO en
--- tpv-infra-sqlite/src/inventario.rs) y sus lineas siguen enlazadas. ID_Producto es nullable y su FK
--- es ON DELETE SET NULL: si una ficha llegara a borrarse, la venta seguiria intacta -con su nombre,
--- su precio y su tipo- y solo perderia el enlace. Sin el snapshot, esa misma FK dejaria las lineas
--- historicas sin nombre.
+-- tpv-infra-sqlite/src/inventario.rs) y sus lineas siguen enlazadas. ID_Producto va sin FK
+-- (FK-FIRMAS, arriba): una linea anadida en un lado de un producto que el otro acaba de borrar
+-- (alli no tenia historia) tiene que entrar al replicar, y con ella el cobro que cuelga de ella. Esa
+-- linea sigue intacta -con su nombre, su precio y su tipo- y solo pierde el enlace; por eso lo que
+-- la lee cruzando con Productos (la cocina) va por LEFT JOIN.
+--
+-- Anadida_Por (RI-28-AUD, ver Comandas.Abierta_Por): quien anadio la linea. Va en la propia linea y
+-- solo en su INSERT: una linea puede pasar a otra comanda (la baja de un cobro la devuelve a la
+-- mesa) y la sigue.
 CREATE TABLE IF NOT EXISTS Detalle_Comanda (
   ID_Detalle TEXT NOT NULL PRIMARY KEY,
   ID_Comanda TEXT NOT NULL,
@@ -730,11 +751,8 @@ CREATE TABLE IF NOT EXISTS Detalle_Comanda (
   Estado_Cocina TEXT DEFAULT 'PENDIENTE',
   Fecha_Hora_Cocina DATETIME,
   ID_Usuario_Cocinero TEXT,
-  -- RI-28-AUD (ver Comandas.Abierta_Por): quien anadio la linea. Va en la propia linea y solo en su
-  -- INSERT: una linea puede pasar a otra comanda (la baja de un cobro la devuelve a la mesa) y la sigue.
   Anadida_Por TEXT,
-  FOREIGN KEY (ID_Comanda) REFERENCES Comandas(ID_Comanda),
-  FOREIGN KEY (ID_Producto) REFERENCES Productos(ID_Producto) ON DELETE SET NULL
+  FOREIGN KEY (ID_Comanda) REFERENCES Comandas(ID_Comanda)
 );
 
 CREATE INDEX IF NOT EXISTS idx_dc_cocinero_fecha
@@ -749,7 +767,7 @@ ON Detalle_Comanda(Estado_Cocina, Fecha_Hora_Cocina);
 CREATE INDEX IF NOT EXISTS idx_dc_comanda
 ON Detalle_Comanda(ID_Comanda);
 
--- FK a Productos: acelera joins/comprobaciones de integridad por producto.
+-- Por producto: acelera los joins y las busquedas por producto.
 CREATE INDEX IF NOT EXISTS idx_dc_producto
 ON Detalle_Comanda(ID_Producto);
 
@@ -765,7 +783,6 @@ CREATE TABLE IF NOT EXISTS Lote_Consumos (
   Cantidad REAL NOT NULL,
   PRIMARY KEY (ID_Detalle, ID_Lote, ID_Pago),
   FOREIGN KEY (ID_Detalle) REFERENCES Detalle_Comanda(ID_Detalle) ON DELETE CASCADE,
-  FOREIGN KEY (ID_Lote) REFERENCES Lotes_Producto(ID_Lote),
   FOREIGN KEY (ID_Pago) REFERENCES Pagos(ID_Pago) ON DELETE CASCADE,
   CHECK (Cantidad > 0)
 );
@@ -882,9 +899,7 @@ CREATE TABLE IF NOT EXISTS Cierres_Caja (
   Rect_Ventas_Efectivo INTEGER CHECK (typeof(Rect_Ventas_Efectivo) IN ('integer','null')),
   Rect_Gastos_Caja INTEGER CHECK (typeof(Rect_Gastos_Caja) IN ('integer','null')),
   Rect_Esperado INTEGER CHECK (typeof(Rect_Esperado) IN ('integer','null')),
-  Rect_Descuadre INTEGER CHECK (typeof(Rect_Descuadre) IN ('integer','null')),
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
-  FOREIGN KEY (Reabierto_Por) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL
+  Rect_Descuadre INTEGER CHECK (typeof(Rect_Descuadre) IN ('integer','null'))
 );
 
 -- "Cual es el ultimo cierre" se pregunta al abrir la pantalla y al preparar cada cierre, asi que es
@@ -914,8 +929,7 @@ CREATE TABLE IF NOT EXISTS Cierre_Rectificaciones (
   Esperado_Despues INTEGER NOT NULL CHECK (typeof(Esperado_Despues) IN ('integer','null')),
   Descuadre_Antes INTEGER NOT NULL CHECK (typeof(Descuadre_Antes) IN ('integer','null')),
   Descuadre_Despues INTEGER NOT NULL CHECK (typeof(Descuadre_Despues) IN ('integer','null')),
-  FOREIGN KEY (ID_Cierre) REFERENCES Cierres_Caja(ID_Cierre) ON DELETE CASCADE,
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL
+  FOREIGN KEY (ID_Cierre) REFERENCES Cierres_Caja(ID_Cierre) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_cierre_rectificaciones_cierre
@@ -945,14 +959,15 @@ CREATE TABLE IF NOT EXISTS Tareas (
   Estado TEXT NOT NULL DEFAULT 'ABIERTA'
 );
 
+-- Finalizada_Por (RI-28-AUD, ver Comandas.Abierta_Por): quien la marco finalizada, el propio
+-- asignado o quien gestiona las tareas. Se escribe al pasar de PENDIENTE a finalizada y no se vuelve
+-- a tocar.
 CREATE TABLE IF NOT EXISTS Tarea_Asignaciones (
   ID_Tarea TEXT NOT NULL,
   ID_Trabajador TEXT NOT NULL,
   Asignada_At DATETIME NOT NULL,
   Estado TEXT NOT NULL DEFAULT 'PENDIENTE',
   Finalizada_At DATETIME,
-  -- RI-28-AUD (ver Comandas.Abierta_Por): quien la marco finalizada, el propio asignado o quien
-  -- gestiona las tareas. Se escribe al pasar de PENDIENTE a finalizada y no se vuelve a tocar.
   Finalizada_Por TEXT,
   PRIMARY KEY (ID_Tarea, ID_Trabajador),
   FOREIGN KEY (ID_Tarea) REFERENCES Tareas(ID_Tarea) ON DELETE CASCADE,
@@ -976,8 +991,7 @@ CREATE TABLE IF NOT EXISTS Fichajes (
   Cerrado_Automatico INTEGER DEFAULT 0,
   Cierre_Motivo TEXT,
   Incidencia TEXT,
-  UNIQUE(ID_Usuario, Fecha, Parte),
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario)
+  UNIQUE(ID_Usuario, Fecha, Parte)
 );
 
 CREATE INDEX IF NOT EXISTS idx_fichajes_user_abierto
@@ -987,8 +1001,7 @@ CREATE TABLE IF NOT EXISTS Fichaje_Dia (
   ID_Usuario TEXT NOT NULL,
   Fecha DATE NOT NULL,
   Turno_Partido INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (ID_Usuario, Fecha),
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario)
+  PRIMARY KEY (ID_Usuario, Fecha)
 );
 
 /* =========================================================
@@ -1051,9 +1064,6 @@ CREATE TABLE IF NOT EXISTS Pagos (
   ID_Pago_Origen TEXT,
   Motivo_Devolucion TEXT,
   FOREIGN KEY (ID_Comanda) REFERENCES Comandas(ID_Comanda) ON DELETE CASCADE,
-  FOREIGN KEY (ID_Usuario_Cobrador) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
-  FOREIGN KEY (ID_Trabajador_Cobrador) REFERENCES Trabajadores(ID_Trabajador) ON DELETE SET NULL,
-  FOREIGN KEY (Anulado_Por) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
   FOREIGN KEY (ID_Pago_Origen) REFERENCES Pagos(ID_Pago),
   CHECK (Estado IN ('ACTIVO','ANULADO')),
   CHECK ((Estado = 'ANULADO') = (Anulado_En IS NOT NULL AND Anulado_Por IS NOT NULL)),
@@ -1218,8 +1228,7 @@ GROUP BY d.ID_Pago_Origen, dl.ID_Detalle;
 CREATE TABLE IF NOT EXISTS Aperturas_Cajon (
   ID_Apertura TEXT NOT NULL PRIMARY KEY,
   ID_Usuario TEXT,
-  Fecha DATETIME NOT NULL,
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL
+  Fecha DATETIME NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_aperturas_cajon_fecha
@@ -1236,8 +1245,9 @@ ON Aperturas_Cajon(Fecha);
 -- en el worker, new_id() en Rust) y nunca por DEFAULT ni trigger: si no, nube y Main acaban con
 -- filas distintas para el mismo hecho (CLAUDE.md, "IDs deterministas").
 --
--- ON DELETE SET NULL en las referencias aunque ya no borremos pagos: un movimiento es un hecho
--- historico y no puede desaparecer porque desaparezca aquello a lo que apunta.
+-- ON DELETE SET NULL en la referencia al pago aunque ya no borremos pagos: un movimiento es un hecho
+-- historico y no puede desaparecer porque desaparezca aquello a lo que apunta. Quien lo hizo
+-- (ID_Usuario, ID_Trabajador) va sin FK (FK-FIRMAS, arriba).
 --
 -- Importe SIEMPRE en positivo; el signo lo da el Tipo. Mezclar signos en una columna que alguien
 -- va a sumar es pedir un error. Ampliar Tipo (devoluciones de VENTA-01, Veri*factu) es tocar solo
@@ -1254,8 +1264,6 @@ CREATE TABLE IF NOT EXISTS Movimientos_Caja (
   Metodo_Pago TEXT,
   Motivo TEXT,
   FOREIGN KEY (ID_Pago) REFERENCES Pagos(ID_Pago) ON DELETE SET NULL,
-  FOREIGN KEY (ID_Usuario) REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
-  FOREIGN KEY (ID_Trabajador) REFERENCES Trabajadores(ID_Trabajador) ON DELETE SET NULL,
   CHECK (Tipo IN ('COBRO','ANULACION','DEVOLUCION','GASTO','GASTO_ANULADO'))
 );
 
@@ -2320,9 +2328,8 @@ BEGIN
     AND substr(p.Fecha_Hora, 1, 10) NOT IN (SELECT Dia FROM _Estad_Dias_Sucios);
 END;
 
--- Una línea ya cobrada que cambia de cantidad, de producto o de nombre (o cuyo producto se borra
--- del catálogo, y su `ON DELETE SET NULL` la deja sin él): los días de sus cobros. En una línea
--- sin cobrar, que es lo normal, no apunta nada.
+-- Una línea ya cobrada que cambia de cantidad, de producto o de nombre: los días de sus cobros. En
+-- una línea sin cobrar, que es lo normal, no apunta nada.
 CREATE TRIGGER IF NOT EXISTS estad_detalle_comanda_update
 AFTER UPDATE OF ID_Detalle, ID_Producto, Nombre_Producto, Cantidad ON Detalle_Comanda
 WHEN OLD.ID_Detalle IS NOT NEW.ID_Detalle

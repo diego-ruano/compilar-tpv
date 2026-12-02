@@ -1,0 +1,11 @@
+[
+  {
+    "Estado": "Abierta",
+    "Fecha_Hora_Apertura": "2026-05-10 12:00:00",
+    "ID_Comanda": "com-barra",
+    "Pendientes_Cocina": 2,
+    "Pendientes_Pago": 4,
+    "Total_Comanda": 2400,
+    "Total_Pendiente": 2400
+  }
+]

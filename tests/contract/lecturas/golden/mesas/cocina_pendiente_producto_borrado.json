@@ -1,0 +1,50 @@
+[
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PENDIENTE",
+    "Fecha_Hora_Apertura": "2099-01-01 13:00:00",
+    "ID_Comanda": "com-mesa",
+    "ID_Detalle": "det-a",
+    "Nombre_Producto": "Tortilla de patatas",
+    "Notas": null,
+    "Numero_Mesa": "1",
+    "Pagado": 0
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 2.0,
+    "Estado_Cocina": "PENDIENTE",
+    "Fecha_Hora_Apertura": "2099-01-01 13:00:00",
+    "ID_Comanda": "com-mesa",
+    "ID_Detalle": "det-b",
+    "Nombre_Producto": "Croquetas de la casa",
+    "Notas": "poco hechas",
+    "Numero_Mesa": "1",
+    "Pagado": 0
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PREPARADO",
+    "Fecha_Hora_Apertura": "2099-01-01 13:00:00",
+    "ID_Comanda": "com-mesa",
+    "ID_Detalle": "det-d",
+    "Nombre_Producto": "Croquetas de la casa",
+    "Notas": null,
+    "Numero_Mesa": "1",
+    "Pagado": 0
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PENDIENTE",
+    "Fecha_Hora_Apertura": "2099-01-01 13:30:00",
+    "ID_Comanda": "com-barra",
+    "ID_Detalle": "det-f",
+    "Nombre_Producto": "Producto",
+    "Notas": null,
+    "Numero_Mesa": null,
+    "Pagado": 0
+  }
+]

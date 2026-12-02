@@ -14,9 +14,10 @@ pub const CANAL_BARRA: &str = "BARRA";
 
 /// UUID FIJO del administrador inicial. DEBE ser idéntico en la Main (`seed_admin_if_empty`) y en
 /// la nube (`sembrarAdminInicial`, en `tenantHub.alta.ts`): cada lado siembra su admin por
-/// separado, así que si el id difiere acaban siendo usuarios distintos y cualquier fila de la Handy
-/// que referencie al admin de la nube (fichajes, comandas…) revienta con FOREIGN KEY al aplicarse
-/// en la Main.
+/// separado, así que si el id difiere acaban siendo usuarios distintos: lo que la Handy firme como
+/// el admin de la nube (fichajes, comandas, líneas…, que van sin FK por FK-FIRMAS) llegaría a la
+/// Main con un id sin nombre, y lo que sí lleva FK a `Usuarios` (su ficha de trabajador) reventaría
+/// con FOREIGN KEY al aplicarse en la Main.
 pub const ADMIN_USUARIO_ID: &str = "00000000-0000-7000-8000-000000000501";
 
 /// Epoch en milisegundos (para columnas `*_At_Ms`).

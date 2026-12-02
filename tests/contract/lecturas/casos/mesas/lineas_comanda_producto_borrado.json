@@ -1,0 +1,17 @@
+{
+  "descripcion": "FK-FIRMAS: las lineas de una comanda cuyo producto ya no existe (Detalle_Comanda.ID_Producto va sin FK). Salen todas, con el nombre de la linea (y 'Producto' si no lo tiene), y su Pasa_Cocina es el mismo que decide el tablero de cocina: sin producto, pasa si se anadio con Estado_Cocina (det-plato, pendiente; det-listo, PREPARADO; det-sin-nombre) y no si se anadio con NULL (det-bebida). La linea sin producto (ID_Producto NULL) no pasa, como antes. Asi la comanda no dice 'No cocina' de un plato que esta en el tablero.",
+  "lectura": "mesas.lineas_comanda",
+  "seed": [
+    "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '7', 4, 0, 0, 'rect', 80, 80);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, Fecha_Hora_Apertura, Estado) VALUES ('com-1', 'MESA', 'mesa-1', '2026-05-10 12:00:00', 'Abierta');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina, IVA_Percent) VALUES ('det-plato', 'com-1', 'prod-borrado', 'Croquetas de la casa', 2, 750, 'PENDIENTE', 10.0);",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-bebida', 'com-1', 'bebida-borrada', 'Vermut', 1, 300, NULL);",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-listo', 'com-1', 'prod-borrado', 'Croquetas de la casa', 1, 750, 'PREPARADO');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-sin-nombre', 'com-1', 'otro-borrado', 1, 500, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-sin', 'com-1', NULL, 'Sin producto', 1, 100, 'PENDIENTE');"
+  ],
+  "entrada": {
+    "id_comanda": "com-1"
+  }
+}

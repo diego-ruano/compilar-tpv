@@ -25,7 +25,7 @@ Severidad: 🔴 bloqueante · 🟠 alta · 🟡 media · 🔵 baja
 | [SOCKET-DISPERSION](#socket-dispersion--el-reintento-del-socket-casi-sin-dispersión) | 🔵 | Tras una caída o un despliegue, todos los equipos reconectan a la vez | Sin decidir; hacia los 1.000 negocios |
 | [WIDGET-LOGO](#widget-logo--el-widget-de-reservas-no-enseña-el-logo) | 🔵 | El widget de reservas no enseña el logo del negocio | Sin hacer: pide una ruta pública nueva |
 | [TRASLADO-CORREO](#traslado-correo--el-correo-del-traslado-se-repite-en-cada-reintento) | 🔵 | El correo «tu licencia ha cambiado de equipo» sale otra vez en cada reintento reconocido del traslado, sin tope | Lo decide el responsable |
-| [FK-FIRMAS](#fk-firmas--cobros-y-cierres-con-fk-a-usuarios-en-una-carrera-de-borrado) | 🟡 | Los cobros y los cierres de caja apuntan a `Usuarios` con FK: un cobro sin red de alguien a quien borran en el otro lado no se replica | Sin decidir |
+| [FK-PADRES](#fk-padres--las-reparaciones-no-llevan-los-padres-que-faltan) | 🟡 | Una fila cuyo padre se borró en el otro lado no se cura al repararla, y el contraste borra arriba al usuario retirado que la Main ya borró | Sin decidir; sin hacer |
 | [SEC-FICHA-AJENA](#sec-ficha-ajena--la-ficha-de-otro-por-su-usuario) | 🔵 | Cualquiera con sesión lee el `ID_Trabajador` de otro usuario (`GET /v1/trabajadores/by-usuario/:id`) | Sin decidir |
 | [SEC-EDITAR-FICHA](#sec-editar-ficha--la-main-edita-el-usuario-que-dicen-los-argumentos) | 🔵 | Editar una ficha en la Main cambia el usuario que dicen los argumentos, no el de la ficha | Sin decidir |
 | [IMG-PRIMERA](#img-primera--la-primera-subida-de-una-imagen-gana) | 🔵 | La primera subida de una imagen gana: quien conozca la clave antes puede ocuparla | Aceptado; sin decidir si se cierra |
@@ -382,20 +382,35 @@ poner la marca.
 
 ## Datos
 
-### FK-FIRMAS · Cobros y cierres con FK a Usuarios, en una carrera de borrado
+### FK-PADRES · Las reparaciones no llevan los padres que faltan
 
-`Pagos.ID_Usuario_Cobrador` y `Anulado_Por`, y `Cierres_Caja.ID_Usuario` y `Reabierto_Por`,
-llevan `REFERENCES Usuarios(ID_Usuario)`. `HISTORIA_DEL_TRABAJADOR` impide borrar a quien tiene
-algo de eso **en el lado que lo ve**, pero no a quien lo tiene sólo en el otro. Cobrar y cerrar la
-caja es de la Main: si cobra sin red a nombre de Pepe, recién dado de alta y sin nada más en la nube,
-y mientras tanto un administrador lo elimina desde una Handy, en la nube Pepe no tiene historia y se
-borra. Al volver la red, el `INSERT` del cobro choca con la FK, la nube lo rechaza para siempre y la
-operación de la Main se aparta, con lo que cuelga de ella. Es la carrera que se quitó en las
-autorías de RI-28-AUD (`Abierta_Por`, `Anadida_Por` y `Finalizada_Por` van sin FK, como
-`ID_Usuario_Cocinero`: [esquema.md](arquitectura/esquema.md)). Aquí pesa más: es un cobro. Qué
-decidir: quitar esas FK (en la `0001` mientras no haya negocios en producción, o con una migración
-que reconstruya las dos tablas), o escribir la firma con `CASE WHEN EXISTS (…) THEN ? END` en los
-dos lados, o aceptarlo (eliminar a alguien con la Main sin red es raro).
+Las firmas y el producto y el lote de lo vendido van sin FK
+([esquema.md](arquitectura/esquema.md#las-firmas-van-sin-fk-fk-firmas)), pero el resto de FK sigue, y
+la misma carrera de borrado puede romper una de ellas: un lado borra de verdad lo que allí no tiene
+historia (una mesa, una zona, un trabajador) mientras el otro escribe una fila que cuelga de ello.
+Por ejemplo, la Main borra una mesa sin comandas mientras una Handy abre una comanda en ella: la
+nube, al recibir el borrado, ya la ve con una comanda y la conserva (`sql_quitar_mesas` decide en
+cada lado); la Main no la tiene, y la comanda que baja choca con `Comandas.ID_Mesa`. Lo mismo con `Mesas.ID_Zona` o `Asignacion_Turnos.ID_Trabajador`.
+Hay dos huecos:
+
+- **Lo que repara no lleva los padres.** La reparación inmediata de un cambio que la nube rechaza
+  (`reparacion_de` en `crates/tpv-infra-sqlite/src/sync.rs`, con `sync_reparacion.rs`) sube por
+  estado las filas que tocó el cambio y, si cuelgan de una comanda, la comanda entera, pero no los
+  padres de fuera de ella (la mesa, la zona, el trabajador). La salida de una cuarentena de la bajada
+  (`cuarentenas_bajada.rs`, SYNC-36) trae de la nube sólo las filas que tocó el cambio, no sus
+  padres. Así, la fila que chocaba con una FK que sigue vuelve a chocar: se cura en la pasada del
+  contraste, si ésta llega a poner al padre en los dos lados, o no se cura nunca, y mientras tanto
+  la cuarentena es la barrera del contraste. Habría que hacer que la reparación suba antes los
+  padres que la Main tiene de cada FK de las filas que repara (los ordena ya `sentencias_padres_primero`)
+  y que la salida de cuarentena traiga de la nube, por estado y en la misma transacción, los padres
+  que aquí faltan.
+- **El contraste borra arriba al retirado.** Con la Main de autoridad, una fila que sólo está arriba
+  sobra y se borra allí (`borrado_si_la_nube_no_ha_cambiado` en `contraste.rs`). Un usuario o un
+  trabajador que la Main borró (allí no tenía historia) y la nube retiró (allí la tenía: un fichaje,
+  una firma que escribió una Handy) es una de esas filas: el contraste lo borra arriba, y sus
+  fichajes y firmas se quedan en los dos lados con un id sin nombre. Habría que hacer que el
+  contraste, en `Usuarios` y `Trabajadores`, baje a la Main la fila retirada (`Archivado_En`) que
+  sobra arriba en vez de borrarla.
 
 ### DB-14 · Retención y archivado
 

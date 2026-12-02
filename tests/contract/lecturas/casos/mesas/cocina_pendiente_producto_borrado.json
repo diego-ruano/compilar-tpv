@@ -1,0 +1,22 @@
+{
+  "descripcion": "FK-FIRMAS: Detalle_Comanda.ID_Producto va sin FK, asi que una linea puede nombrar un producto que ya no existe (el otro lado lo borro, porque alli no tenia historia, mientras este anadia la linea). Esa linea no puede desaparecer de cocina: sin producto, pasa por cocina si se anadio con Estado_Cocina (la Main y el worker la anaden con NULL si no pasa y 'PENDIENTE' si pasa; la venta rapida, siempre 'PENDIENTE') y el nombre sale del de la linea. En la mesa hay un plato que sigue en el catalogo, un plato huerfano pendiente (sale, con el nombre de la linea), una bebida huerfana con Estado_Cocina NULL (no sale), un plato huerfano ya PREPARADO (sale, porque su comanda aun tiene algo pendiente) y una linea sin producto (ID_Producto NULL, no sale, como antes). El ticket de barra cuyo unico pendiente es un huerfano sin Nombre_Producto sale (el EXISTS tambien lo cuenta), rotulado 'Producto'. La comanda cuya unica linea huerfana esta PREPARADO no sale.",
+  "lectura": "mesas.cocina_pendiente",
+  "seed": [
+    "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 10, 20, 'rect', 120, 70);",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-2', 'zona-1', '2', 4, 200, 20, 'rect', 120, 70);",
+    "INSERT INTO Categorias_Producto (ID_Categoria, Nombre, Pasa_Cocina) VALUES ('cat-cocina', 'Platos', 1);",
+    "INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta) VALUES ('prod-tortilla', 'cat-cocina', 'Tortilla de patatas', 900);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, Fecha_Hora_Apertura, Estado) VALUES ('com-mesa', 'MESA', 'mesa-1', '2099-01-01 13:00:00', 'Abierta');",
+    "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado) VALUES ('com-barra', 'BARRA', '2099-01-01 13:30:00', 'Abierta');",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, Fecha_Hora_Apertura, Estado) VALUES ('com-toda-lista', 'MESA', 'mesa-2', '2099-01-01 14:00:00', 'Abierta');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-a', 'com-mesa', 'prod-tortilla', 'Tortilla de patatas', 1, 900, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Notas, Estado_Cocina) VALUES ('det-b', 'com-mesa', 'prod-borrado', 'Croquetas de la casa', 2, 750, 'poco hechas', 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-c', 'com-mesa', 'bebida-borrada', 'Vermut', 1, 300, NULL);",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-d', 'com-mesa', 'prod-borrado', 'Croquetas de la casa', 1, 750, 'PREPARADO');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-e', 'com-mesa', NULL, 'Sin producto', 1, 100, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-f', 'com-barra', 'otro-borrado', 1, 500, 'PENDIENTE');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, Estado_Cocina) VALUES ('det-g', 'com-toda-lista', 'prod-borrado', 'Croquetas de la casa', 1, 750, 'PREPARADO');"
+  ],
+  "entrada": {}
+}

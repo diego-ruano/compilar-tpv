@@ -42,6 +42,25 @@ function rows(rs: any): any[] {
 	});
 }
 
+/**
+ * Si una línea de comanda pasa por cocina, como expresión SQL sobre la línea (`dc`), su producto
+ * (`p`) y la categoría de éste (`cat`), los tres de un `LEFT JOIN`. Es la de la categoría del
+ * producto, como siempre.
+ *
+ * FK-FIRMAS: `Detalle_Comanda.ID_Producto` va sin FK, así que una línea puede nombrar un producto
+ * que ya no existe (el otro lado lo borró, porque allí no tenía historia, mientras éste añadía la
+ * línea). Esa línea no puede desaparecer de cocina: para ella vale lo que se decidió al añadirla,
+ * que va en la propia línea. Se añade con `Estado_Cocina` `NULL` si no pasa por cocina y
+ * `'PENDIENTE'` si pasa (`datosDeLinea`), y la venta rápida la añade siempre `'PENDIENTE'`. Una
+ * línea sin producto (`ID_Producto` `NULL`) no pasa, como antes.
+ *
+ * La misma expresión en la Main (`pasa_cocina!`, `tpv-infra-sqlite/src/mesas.rs`): el tablero, el
+ * plano y las líneas de la comanda tienen que estar de acuerdo, aquí y en la Main.
+ */
+export function pasaPorCocina(dc: string, p: string, cat: string): string {
+	return `COALESCE(${cat}.Pasa_Cocina, ${dc}.ID_Producto IS NOT NULL AND ${p}.ID_Producto IS NULL AND ${dc}.Estado_Cocina IS NOT NULL)`;
+}
+
 function parsePoints(raw: any): number[] {
 	try {
 		const v = JSON.parse(String(raw ?? "[]"));
@@ -182,17 +201,17 @@ export async function lineas(
 			SELECT
 				D.ID_Detalle AS ID_Detalle,
 				D.ID_Comanda AS ID_Comanda,
-				-- Un producto retirado del catalogo deja esta columna a NULL (ON DELETE SET NULL),
-				-- pero en el DTO ID_Producto es un String, no un Option: un null aqui hace que la
-				-- Handy no pueda deserializar la respuesta y se quede sin PODER ABRIR la comanda
-				-- entera por una sola linea huerfana. La Main ya devuelve "" en ese caso.
+				-- Una linea puede no tener producto (ID_Producto NULL), pero en el DTO ID_Producto es
+				-- un String, no un Option: un null aqui hace que la Handy no pueda deserializar la
+				-- respuesta y se quede sin PODER ABRIR la comanda entera por una sola linea. La Main
+				-- ya devuelve "" en ese caso.
 				COALESCE(D.ID_Producto, '') AS ID_Producto,
 				COALESCE(D.Cantidad, 1) AS Cantidad,
 				COALESCE(D.Precio_Unitario, 0) AS Precio_Unitario,
 				D.Notas AS Notas,
 				D.Estado_Cocina AS Estado_Cocina,
 				COALESCE(D.Nombre_Producto, P.Nombre, 'Producto') AS Nombre,
-				COALESCE(cat.Pasa_Cocina, 0) AS Pasa_Cocina,
+				${pasaPorCocina("D", "P", "cat")} AS Pasa_Cocina,
 				D.IVA_Percent AS IVA_Percent,
 				CASE WHEN NOT EXISTS (
 					SELECT 1 FROM v_lineas_por_cobrar lp WHERE lp.ID_Detalle = D.ID_Detalle
@@ -279,11 +298,13 @@ export async function mesasMetaAll(
 			(
 				SELECT COUNT(*)
 				FROM Detalle_Comanda dc
-				JOIN Productos p ON p.ID_Producto = dc.ID_Producto
-				JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
+				-- FK-FIRMAS: LEFT, como el tablero de cocina: una línea de un producto que ya no
+				-- existe sigue contando.
+				LEFT JOIN Productos p ON p.ID_Producto = dc.ID_Producto
+				LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
 				WHERE dc.ID_Comanda = c.ID_Comanda
 					AND EXISTS (SELECT 1 FROM v_lineas_por_cobrar lp WHERE lp.ID_Detalle = dc.ID_Detalle)
-					AND COALESCE(cat.Pasa_Cocina, 0) = 1
+					AND ${pasaPorCocina("dc", "p", "cat")} = 1
 					AND COALESCE(dc.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
 			) AS pendientes_cocina
 		FROM Comandas c
@@ -559,6 +580,10 @@ export async function cobrarDetallesPlan(
 // tablero se refresca con cada linea que se anade. Mismo cambio que kitchen_list_today_pending.
 // RI-69: la mesa va con LEFT JOIN porque un ticket de barra no tiene; sin ella Numero_Mesa sale NULL
 // y el tablero la rotula «Barra».
+// FK-FIRMAS: el producto también va con LEFT JOIN. El otro lado puede haberlo borrado mientras éste
+// añadía la línea, y con un JOIN ese plato no llegaba nunca a cocina. Si pasa por cocina lo dice
+// `pasaPorCocina`, y el nombre, sin producto, sale del de la línea (en el DTO es un String: un null
+// dejaría a la Handy sin tablero).
 export async function kitchenList(db: Base): Promise<KitchenRow[]> {
 	const rs = await db.execute(`
 		SELECT
@@ -567,7 +592,7 @@ export async function kitchenList(db: Base): Promise<KitchenRow[]> {
 			c.Fecha_Hora_Apertura AS Fecha_Hora_Apertura,
 			dc.ID_Detalle AS ID_Detalle,
 			COALESCE(dc.Cantidad,1) AS Cantidad,
-			p.Nombre AS Nombre_Producto,
+			COALESCE(p.Nombre, dc.Nombre_Producto, 'Producto') AS Nombre_Producto,
 			dc.Notas AS Notas,
 			COALESCE(dc.Estado_Cocina,'PENDIENTE') AS Estado_Cocina,
 			CASE WHEN NOT EXISTS (
@@ -577,17 +602,17 @@ export async function kitchenList(db: Base): Promise<KitchenRow[]> {
 		FROM Comandas c
 		CROSS JOIN Detalle_Comanda dc ON dc.ID_Comanda = c.ID_Comanda
 		LEFT JOIN Mesas m ON m.ID_Mesa = c.ID_Mesa
-		JOIN Productos p ON p.ID_Producto = dc.ID_Producto
-		JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
-		WHERE COALESCE(cat.Pasa_Cocina, 0) = 1
+		LEFT JOIN Productos p ON p.ID_Producto = dc.ID_Producto
+		LEFT JOIN Categorias_Producto cat ON cat.ID_Categoria = p.ID_Categoria
+		WHERE ${pasaPorCocina("dc", "p", "cat")} = 1
 			AND c.Fecha_Hora_Apertura >= datetime('now','localtime','-2 days')
 			AND EXISTS (
 				SELECT 1
 				FROM Detalle_Comanda dc2
-				JOIN Productos p2 ON p2.ID_Producto = dc2.ID_Producto
-				JOIN Categorias_Producto cat2 ON cat2.ID_Categoria = p2.ID_Categoria
+				LEFT JOIN Productos p2 ON p2.ID_Producto = dc2.ID_Producto
+				LEFT JOIN Categorias_Producto cat2 ON cat2.ID_Categoria = p2.ID_Categoria
 				WHERE dc2.ID_Comanda = c.ID_Comanda
-					AND COALESCE(cat2.Pasa_Cocina, 0) = 1
+					AND ${pasaPorCocina("dc2", "p2", "cat2")} = 1
 					AND COALESCE(dc2.Estado_Cocina,'PENDIENTE') <> 'PREPARADO'
 			)
 		ORDER BY c.Fecha_Hora_Apertura ASC, c.ID_Comanda ASC, dc.ID_Detalle ASC;

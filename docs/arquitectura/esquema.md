@@ -16,13 +16,9 @@ y el índice con el que se buscan. En la `0001` están también las horas que du
 trabajar de una Handy (`Business_Settings.Horas_Enlace_Handy`, de 1 a 720, 8 por defecto) y quién
 abrió cada comanda, añadió cada línea y finalizó cada tarea (`Comandas.Abierta_Por`,
 `Detalle_Comanda.Anadida_Por`, `Tarea_Asignaciones.Finalizada_Por`: el ID de usuario; RI-28-AUD).
-Van sin FK a `Usuarios`, como `ID_Usuario_Cocinero`: si un lado borra a un usuario mientras el otro,
-sin red, escribe una autoría suya, la fila tiene que entrar al replicar, y con ella el cobro que
-cuelga de la línea. Quien tiene autorías en un lado no se borra allí (se archiva): las tres cuentan
-en `HISTORIA_DEL_TRABAJADOR`, la misma condición en la Main (`tpv-infra-sqlite/src/trabajadores.rs`)
-y en el worker (`trabajadores.commands.ts`). La de la carrera se queda como un ID sin nombre.
 Las tres se escriben sólo al insertar, con el usuario de la sesión, nunca con lo que mande el
-cliente ([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)).
+cliente ([permisos.md](permisos.md#la-sesión-personal-en-la-nube-sec-sesion)), y van sin FK, como
+las demás firmas ([abajo](#las-firmas-van-sin-fk-fk-firmas)).
 (La base central del worker es otra base, con sus propias migraciones: [abajo](#la-base-central).)
 
 | Pieza | Archivo | Rol |
@@ -161,6 +157,9 @@ Para cambiarla:
   y los `ON CONFLICT` llevan su `WHERE`). Una lista nueva de catálogo filtra `Archivado_En IS NULL`.
   Una categoría de productos no se archiva: se borra, y sus productos archivados se quedan sin ella
   ([abajo](#borrar-una-categoría-de-productos-0004)).
+- **Una firma, y el producto o el lote de lo vendido, van sin FK** (FK-FIRMAS,
+  [abajo](#las-firmas-van-sin-fk-fk-firmas)): quien cobra, anula, cierra, ficha… puede no existir ya
+  en el lado que recibe la fila, y la lectura que da su nombre va por `LEFT JOIN`.
 - **Los valores de dominio cerrados son triggers, no `CHECK`** (RI-48): métodos de pago y estados de
   cocina, reservas, tareas y fichajes. Un `RAISE(ABORT)` corta también un `INSERT OR IGNORE`, que ante
   un `CHECK` se saltaría la fila en silencio. Cocina (líneas que no pasan por ella), fichajes y
@@ -180,6 +179,57 @@ Para cambiarla:
 
 `Roles_Permisos` es negocio replicable: las concesiones por rol viajan por el outbox.
 El rol Encargado y sus concesiones iniciales nacen de `0001`, igual en Main y Worker (RI-70).
+
+## Las firmas van sin FK (FK-FIRMAS)
+
+Lo que un lado puede borrar de verdad mientras el otro escribe una fila que lo nombra va **sin
+FK**. Son las firmas y el producto y el lote de lo que se vende:
+
+| Tabla | Columnas sin FK |
+|---|---|
+| `Pagos` | `ID_Usuario_Cobrador`, `Anulado_Por`, `ID_Trabajador_Cobrador` |
+| `Movimientos_Caja` | `ID_Usuario`, `ID_Trabajador` |
+| `Comandas` | `ID_Trabajador`, `Abierta_Por` |
+| `Detalle_Comanda` | `ID_Producto`, `Anadida_Por`, `ID_Usuario_Cocinero` |
+| `Lote_Consumos` | `ID_Lote` |
+| `Cierres_Caja` | `ID_Usuario`, `Reabierto_Por` |
+| `Cierre_Rectificaciones` | `ID_Usuario` |
+| `Aperturas_Cajon` | `ID_Usuario` |
+| `Movimientos_Stock` | `ID_Usuario` |
+| `Fichajes`, `Fichaje_Dia` | `ID_Usuario` |
+| `Tarea_Asignaciones` | `Finalizada_Por` |
+
+Cada lado borra de verdad a un usuario, un trabajador o un producto sólo si allí no tiene historia;
+si la tiene, lo retira (`HISTORIA_DEL_TRABAJADOR` en `tpv-infra-sqlite/src/trabajadores.rs` y en
+`trabajadores.commands.ts`; `SQL_QUITAR_PRODUCTO` en `inventario.rs` y su espejo del worker). En ese
+lado ninguna fila se queda colgando. Pero el otro puede tener ya escrita una que lo nombra: la Main
+que cobra o ficha sin red, o la nube que abre una comanda o añade una línea desde una Handy antes de
+enterarse. Con la FK, esa fila (un cobro, un fichaje, una comanda abierta, y lo que cuelga de ellos)
+no entraba nunca al replicar: la nube la rechazaba para siempre (`loteEnBruto` hace
+`foreign_key_check` de la base entera) y la Main la dejaba en cuarentena. Sin la FK entra y se queda
+con un **id sin nombre**.
+
+Por eso toda lectura que tiene que sacar la fila aunque falte el nombre (la cocina, la cuenta, los
+cierres, las anulaciones, los tickets) cruza estas columnas con `Usuarios`, `Trabajadores`,
+`Productos` o `Lotes_Producto` (o con lo que cuelga de ellos, como la categoría del producto) por
+`LEFT JOIN`: una línea cuyo producto ya no existe sigue saliendo en la cocina y en la cuenta, con
+el nombre que guarda ella misma (`Nombre_Producto`). Se quedan con `JOIN` las que son «por
+trabajador» (los cobros por camarero, en `stats.rs` y `stats.queries.ts`), donde una firma huérfana
+no es de nadie de la plantilla y no se imputa, y las guardas de borrar un producto o una categoría
+(`inventario.rs`, `inventario.commands.ts`), que no listan nada. Al fichar, lo que
+antes hacía la FK (que nadie fiche a un usuario que no existe) lo hace una comprobación dentro de la
+escritura del fichaje: `exigir_usuario_activo` en la Main (`login.rs`) y la guarda del lote
+`guardaDelUsuario` en el worker (`login.commands.ts`).
+
+Siguen con FK las demás: las que no tienen esa carrera (la ficha de un usuario,
+`Trabajadores.ID_Usuario` e `Intentos_Login`; lo que se borra junto con su padre; lo que no se
+borra nunca) y unas pocas que la tienen pero donde quitarla no salvaría nada (la mesa de una
+comanda, la zona de una mesa, el turno de un trabajador). Lo vigilan
+`migrations.rs::las_firmas_van_sin_fk_y_las_horas_del_enlace_con_su_check` y su copia en el worker
+(`tenantMigrations.test.ts`): ninguna de estas columnas lleva FK, y una fila de cada tabla firmada
+por quien ya no existe entra sin que `foreign_key_check` encuentre nada roto. Lo que falta para que
+la carrera de las FK que siguen (`Comandas.ID_Mesa`, `Mesas.ID_Zona`…) converja sola está en
+[FK-PADRES](../pendientes.md#fk-padres--las-reparaciones-no-llevan-los-padres-que-faltan).
 
 ## El andamiaje local (§16 de `0001`, y `0002`)
 

@@ -457,6 +457,10 @@ casos se quitan sus turnos de hoy en adelante, su horario predeterminado y sus t
   líneas que añadió y las tareas que finalizó (`Abierta_Por`, `Anadida_Por`, `Finalizada_Por`). La
   lista es la misma en la Main y en el worker (`HISTORIA_DEL_TRABAJADOR`), y la contrastan los casos
   `eliminar_con_*` de `tests/contract/casos/trabajadores/`.
+- El esquema no lo impide: las firmas van sin FK
+  ([FK-FIRMAS](esquema.md#las-firmas-van-sin-fk-fk-firmas)), para que lo que el otro lado firma sin
+  enterarse del borrado entre al replicar. Lo que hace que alguien con algo firmado se retire en vez
+  de borrarse es esta lista; lo que el otro lado firmó antes de enterarse entra con un id sin nombre.
 - A uno retirado no se le pone un turno ni un día libre (`trabajador_no_encontrado`, dentro de la
   escritura en la Main y guarda del lote en el worker), y «Copiar semana anterior» y «Establecer
   predeterminado» no copian sus turnos pasados (`DE_LA_PLANTILLA`, el mismo SQL a los dos lados).

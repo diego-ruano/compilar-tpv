@@ -1,0 +1,72 @@
+[
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": null,
+    "ID_Comanda": "com-1",
+    "ID_Detalle": "det-bebida",
+    "ID_Producto": "bebida-borrada",
+    "IVA_Percent": null,
+    "Nombre": "Vermut",
+    "Notas": null,
+    "Pagado": 0,
+    "Pasa_Cocina": 0,
+    "Precio_Unitario": 300
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PREPARADO",
+    "ID_Comanda": "com-1",
+    "ID_Detalle": "det-listo",
+    "ID_Producto": "prod-borrado",
+    "IVA_Percent": null,
+    "Nombre": "Croquetas de la casa",
+    "Notas": null,
+    "Pagado": 0,
+    "Pasa_Cocina": 1,
+    "Precio_Unitario": 750
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 2.0,
+    "Estado_Cocina": "PENDIENTE",
+    "ID_Comanda": "com-1",
+    "ID_Detalle": "det-plato",
+    "ID_Producto": "prod-borrado",
+    "IVA_Percent": 10.0,
+    "Nombre": "Croquetas de la casa",
+    "Notas": null,
+    "Pagado": 0,
+    "Pasa_Cocina": 1,
+    "Precio_Unitario": 750
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PENDIENTE",
+    "ID_Comanda": "com-1",
+    "ID_Detalle": "det-sin",
+    "ID_Producto": "",
+    "IVA_Percent": null,
+    "Nombre": "Sin producto",
+    "Notas": null,
+    "Pagado": 0,
+    "Pasa_Cocina": 0,
+    "Precio_Unitario": 100
+  },
+  {
+    "Cambios_Ingredientes": null,
+    "Cantidad": 1.0,
+    "Estado_Cocina": "PENDIENTE",
+    "ID_Comanda": "com-1",
+    "ID_Detalle": "det-sin-nombre",
+    "ID_Producto": "otro-borrado",
+    "IVA_Percent": null,
+    "Nombre": "Producto",
+    "Notas": null,
+    "Pagado": 0,
+    "Pasa_Cocina": 1,
+    "Precio_Unitario": 500
+  }
+]
