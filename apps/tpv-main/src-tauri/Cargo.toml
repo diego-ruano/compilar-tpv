@@ -1,6 +1,6 @@
 [package]
 name = "tpv"
-version = "0.1.0"
+version = "0.3.0"
 description = "Terminal punto de venta de Altaria Lights"
 authors.workspace = true
 edition.workspace = true
