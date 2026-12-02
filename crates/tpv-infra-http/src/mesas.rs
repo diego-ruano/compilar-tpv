@@ -29,7 +29,8 @@ pub(crate) const COBRO_SOLO_EN_MAIN: &str = "Los cobros sólo se hacen desde el 
 ///
 /// SEC-SESION: `id_trabajador_o_usuario` es el actor, y lo pone la nube desde la sesión personal.
 fn cuerpo_para_abrir(data: AbrirComandaData) -> JsonValue {
-    let AbrirComandaData { id_mesa, id_trabajador_o_usuario: _, id_reserva } = data;
+    // RI-28-AUD: quien abre (`abierta_por`) tampoco viaja: la nube lo saca de la sesión personal.
+    let AbrirComandaData { id_mesa, id_trabajador_o_usuario: _, id_reserva, abierta_por: _ } = data;
     json!({ "id_mesa": id_mesa, "id_reserva": id_reserva })
 }
 
@@ -123,6 +124,8 @@ impl MesasRepository for HttpMesasRepository {
         id_producto: &str,
         cantidad: f64,
         _id_trab_o_usuario: Option<String>,
+        // RI-28-AUD: quien la añade lo pone la nube desde la sesión personal.
+        _anadida_por: Option<String>,
     ) -> AppResult<Vec<MesaLineaComandaRow>> {
         let body = json!({
             "id_comanda": id_comanda,

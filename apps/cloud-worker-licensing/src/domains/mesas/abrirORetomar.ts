@@ -21,11 +21,16 @@ import type { AbrirComandaInput } from "./mesas.schemas";
  * cambia nada también se replica (su `Applied_Operations`, su `Sync_Changes`, el aviso a los demás
  * equipos y lo que releen).
  */
-export async function planAbrirORetomar(db: Base, datos: AbrirComandaInput): Promise<cmd.BuiltCommand | null> {
+// RI-28-AUD: `abiertaPor`, el ID de usuario de la sesión (`actor(c).idUsuario`), sólo si se abre.
+export async function planAbrirORetomar(
+	db: Base,
+	datos: AbrirComandaInput,
+	abiertaPor: string | null,
+): Promise<cmd.BuiltCommand | null> {
 	const abierta = await q.comandaAbiertaByMesa(db, datos.id_mesa);
 	const idTrabajador = await q.resolveTrabajadorId(db, datos.id_trabajador_o_usuario);
 	// MESA-10: sin autoenlace de reserva; si no viene una explícita, queda sin ella.
-	if (!abierta) return cmd.abrirComanda(datos, idTrabajador, datos.id_reserva ?? null);
+	if (!abierta) return cmd.abrirComanda(datos, idTrabajador, datos.id_reserva ?? null, abiertaPor);
 	if (!idTrabajador || !(await q.trabajadorPorPoner(db, abierta.id_comanda))) return null;
 	return cmd.setTrabajadorIfNull(
 		{ id_comanda: abierta.id_comanda, id_trabajador_o_usuario: datos.id_trabajador_o_usuario },

@@ -1,0 +1,21 @@
+{
+  "descripcion": "RI-28-AUD (9.9): el asignado intenta finalizar la suya cuando ya la finalizó otro (la encargada). Se rechaza (en la Main, conflict «Esa tarea ya está finalizada.»; en el worker, la guarda tarea_ya_finalizada) y no se escribe nada: Finalizada_Por y Finalizada_At no cambian.",
+  "comando": "tareas.marcar_finalizada",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-enc', 'rol-1', 'enc@x.com', 'h', 'Encargada');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-1', 'user-1');",
+    "INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-1', 'T', '2026-01-01 00:00:00');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) VALUES ('tarea-1', 'trab-1', '2026-01-01 00:00:00', 'FINALIZADA', '2026-01-02 10:00:00', 'user-enc');"
+  ],
+  "entrada": {
+    "id_tarea": "tarea-1",
+    "id_trabajador": "trab-1",
+    "id_usuario_actor": "user-1",
+    "rechazo": "conflict"
+  },
+  "snapshot": {
+    "Tarea_Asignaciones": "SELECT ID_Tarea, ID_Trabajador, Estado, Finalizada_At, Finalizada_Por FROM Tarea_Asignaciones"
+  }
+}

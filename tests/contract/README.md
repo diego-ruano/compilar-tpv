@@ -73,6 +73,13 @@ como **multiconjunto** (sin orden), con números comparados como números (toler
   `LEFT JOIN` por una columna estable (el nombre), **con alias `AS`** en las columnas cualificadas (Rust
   parsea los nombres del texto del SELECT y el worker los lee de SQLite). `LEFT` para que una fila
   huérfana salga y rompa el test.
+- **Quien escribe** (RI-28-AUD: `Abierta_Por`, `Anadida_Por`, `Finalizada_Por`) sale de la sesión en los
+  dos lados, así que el caso la fija con `entrada.id_usuario_actor`, que hace de sesión: un ID de usuario
+  sembrado en `Usuarios` (las columnas no tienen clave foránea, pero así el caso es una sesión de
+  verdad). En los casos de tareas es obligatorio en los dos arneses: ninguno pone uno por defecto.
+- **Un rechazo** se describe con `entrada.rechazo` (`"not_found"`, `"conflict"`): la Main devuelve ese
+  error y el worker lo rechaza con la guarda del comando (SYNC-30); el snapshot comprueba que ninguno de
+  los dos ha escrito nada (`tareas/marcar_finalizada_ya_finalizada.json`).
 - **El guard del SQL replicable** (`SQL_NO_DETERMINISTA` en `contract.test.ts`): ninguna sentencia
   replicada puede llevar `randomblob()` ni `random()`. El snapshot no lo ve —cada lado genera IDs
   válidos— pero la Main volvería a evaluar la función al aplicar la sentencia. Tiene su propio test.

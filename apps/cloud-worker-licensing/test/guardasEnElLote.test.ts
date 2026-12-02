@@ -622,6 +622,8 @@ const CARTA = [
 	...MESA,
 	"INSERT INTO Comandas (ID_Comanda, ID_Mesa, Canal, Fecha_Hora_Apertura, Estado) VALUES ('de-mesa', 'mesa', 'MESA', '2026-11-14 10:00:00', 'Abierta')",
 	"INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado) VALUES ('de-barra', 'BARRA', '2026-11-14 10:00:00', 'Abierta')",
+	// RI-28-AUD: quien añade la línea queda en `Anadida_Por`, que apunta a `Usuarios`: tiene que estar.
+	`INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('ana', '${ADMIN}', 'ana@bar.test', 'x', 'Ana', 'Activo')`,
 ];
 const ARCHIVAR = "UPDATE Productos SET Archivado_En = '2026-11-14 10:05:00' WHERE ID_Producto = 'cafe'";
 const COBRAR = (id: string) => `UPDATE Comandas SET Estado = 'Pagada', Fecha_Hora_Cierre = '2026-11-14 10:05:00' WHERE ID_Comanda = '${id}'`;
@@ -630,6 +632,10 @@ const lineasDe = (n: Negocio, id: string) => n.n(`SELECT COUNT(*) FROM Detalle_C
 describe("SYNC-30 · una línea de un producto que se acaba de archivar, o en una comanda que se acaba de cobrar", () => {
 	const deMesa = { id_comanda: "de-mesa", id_producto: "cafe", cantidad: 1 };
 	const deBarra = { id_comanda: "de-barra", id_producto: "cafe", cantidad: 1 };
+
+	// RI-28-AUD: la persona de la sesión, que firma la línea, es una de la base.
+	beforeEach(() => fijarPersona({ idUsuario: "ana", idTrabajador: null, rol: "Administrador", permisos: [] }));
+	afterEach(() => restablecerSesionSuelta());
 
 	it("en la mesa", async () => {
 		await conNegocio("linea-mesa", CARTA, async (n) => {

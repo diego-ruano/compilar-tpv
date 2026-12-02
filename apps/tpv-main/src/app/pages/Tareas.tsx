@@ -1,10 +1,11 @@
 // src/app/pages/Tareas.tsx
-import React, { useEffect, useMemo, useState } from "react";
-import { commands } from "@tpv/client";
-import type { TrabajadorUI } from "@tpv/contracts";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { commands, esError } from "@tpv/client";
+import type { TareaAsignadoRow, TrabajadorUI } from "@tpv/contracts";
 import {
   useCreateTarea,
   useDeleteTarea,
+  useFinalizarAsignacion,
   useMarcarTareaFinalizada,
   useMisTareas,
   usePapelera,
@@ -18,7 +19,7 @@ import {
 import { useAuth } from "../../shared/stores/useAuth";
 import { usePermisos } from "../../shared/lib/usePermisos";
 import { ListChecks, Plus, X, Trash2, RotateCcw } from "lucide-react";
-import { conAviso } from "../../shared/lib/conAviso";
+import { avisarDelFallo, conAviso } from "../../shared/lib/conAviso";
 import { diaDeFecha, hoyEnElNegocio } from "../../shared/lib/diaDelNegocio";
 import { useBusinessSettings } from "../../shared/stores/useBusinessSettings";
 
@@ -34,6 +35,9 @@ type TareaUI = {
   Total_Asignados?: number;
   Total_Finalizadas?: number;
 };
+
+/** El título del aviso cuando falla marcar una tarea (la propia o la de otro) como finalizada. */
+const NO_SE_PUDO_FINALIZAR = "No se pudo marcar la tarea como finalizada";
 
 function fmtFechaHora(s?: string | null) {
   if (!s) return "";
@@ -192,6 +196,7 @@ export default function Tareas() {
   const setAsignacionesM = useSetAsignacionesTarea();
   const deleteTareaM = useDeleteTarea();
   const marcarFinalizadaM = useMarcarTareaFinalizada();
+  const finalizarAsignacionM = useFinalizarAsignacion();
 
   // Papelera (TAR-05). La lista solo se pide con la modal abierta: es una vista puntual, no algo
   // que deba viajar en cada carga de la pagina.
@@ -215,15 +220,12 @@ export default function Tareas() {
     [misTareasQuery.data],
   );
 
-  // `loading` derivado: refetch de la(s) query(s) activa(s) + cualquier escritura en curso.
+  // «Cargando…» sólo en la primera carga de la(s) query(s) activa(s): al releer tras una escritura
+  // (cada una invalida la feature) la lista se queda donde estaba y se cambia cuando llega la nueva,
+  // sin parpadear. Cada botón de escritura se deshabilita por su cuenta mientras está en curso.
   const loading = isAdmin
-    ? trabajadoresQuery.isFetching ||
-      tareasAdminQuery.isFetching ||
-      createTareaM.isPending ||
-      updateTareaM.isPending ||
-      setAsignacionesM.isPending ||
-      deleteTareaM.isPending
-    : misTareasQuery.isFetching || marcarFinalizadaM.isPending;
+    ? trabajadoresQuery.isLoading || tareasAdminQuery.isLoading
+    : misTareasQuery.isLoading;
 
   const [modalNueva, setModalNueva] = useState(false);
   const [modalDetalle, setModalDetalle] = useState(false);
@@ -248,17 +250,7 @@ export default function Tareas() {
   const [adminEditIdsAsignados, setAdminEditIdsAsignados] = useState<string[]>(
     [],
   );
-  const [adminDetalleAsignados, setAdminDetalleAsignados] = useState<
-    Array<{
-      ID_Trabajador: string;
-      Nombre: string;
-      Apellido: string | null;
-      Puesto: string | null;
-      Asignada_At: string;
-      Estado: string;
-      Finalizada_At: string | null;
-    }>
-  >([]);
+  const [adminDetalleAsignados, setAdminDetalleAsignados] = useState<TareaAsignadoRow[]>([]);
   const [adminSaving, setAdminSaving] = useState(false);
   const [adminDeleting, setAdminDeleting] = useState(false);
 
@@ -301,6 +293,15 @@ export default function Tareas() {
     setModalDetalle(false);
     setSelected(null);
     setConfirmAccion(null);
+  };
+
+  // Cada vez que se abre el detalle cuenta como una apertura nueva. Lo que termina de escribir
+  // después (guardar, borrar, finalizar) sólo cierra el detalle si sigue siendo el mismo: con la
+  // lista ya visible mientras se escribe, se puede cerrar con la «X» y abrir otra tarea, y cerrarlo
+  // a ciegas tiraba lo que se estaba editando en ésa.
+  const apertura = useRef(0);
+  const cerrarSiSigueAbierto = (laMisma: number) => {
+    if (apertura.current === laMisma) cerrarDetalle();
   };
 
   // INC-20261030-010: el detalle se pinta distinto para quien gestiona y para quien sólo ve las
@@ -365,18 +366,63 @@ export default function Tareas() {
   const finalizar = async () => {
     if (!selected) return;
     if (!id_trabajador) return;
+    const laMisma = apertura.current;
 
-    await marcarFinalizadaM.mutateAsync({
-      id_tarea: selected.ID_Tarea,
-      id_trabajador,
-    });
+    try {
+      await marcarFinalizadaM.mutateAsync({
+        id_tarea: selected.ID_Tarea,
+        id_trabajador,
+      });
+    } catch (e) {
+      // RI-28-AUD: ya estaba finalizada (otro la acabó, o un segundo toque). Se dice, pero lo que
+      // se quería ya está hecho: el detalle se cierra igual, y la invalidación (también en el
+      // error) trae la lista de verdad. Lo demás lo avisa el botón (`conAviso`).
+      if (!esError(e, "conflict")) throw e;
+      avisarDelFallo(NO_SE_PUDO_FINALIZAR, e);
+    }
 
-    setModalDetalle(false);
-    setSelected(null);
-    // La invalidación en onSuccess recachea la lista sola.
+    cerrarSiSigueAbierto(laMisma);
+  };
+
+  // La tarea del detalle abierto: una lectura que llega tarde (de otra tarea, o con el modal ya
+  // cerrado) no pisa lo que se está mirando.
+  const tareaAbierta = useRef<string | null>(null);
+  useEffect(() => {
+    tareaAbierta.current = modalDetalle ? (selected?.ID_Tarea ?? null) : null;
+  }, [modalDetalle, selected]);
+
+  /** Vuelve a pedir el «Estado por trabajador» de la tarea; si falla, lo dice y deja lo que había. */
+  const releerAsignados = async (idTarea: string) => {
+    try {
+      const asigs = await commands.tareasGetTareaAsignados({ id_tarea: idTarea });
+      if (tareaAbierta.current === idTarea) setAdminDetalleAsignados(asigs);
+    } catch (e) {
+      avisarDelFallo("No se pudo volver a leer el estado de la tarea", e);
+    }
+  };
+
+  // RI-28-AUD: quien gestiona marca finalizada la asignación de otro. El comando recibe el
+  // destinatario; quien la finaliza lo pone el backend desde la sesión. Se relee el estado por
+  // trabajador haya ido bien o no: si otro la acabó antes (conflict, «Esa tarea ya está
+  // finalizada.»), la fila tiene que enseñarlo. La lista, el progreso y los contadores los refresca
+  // la invalidación de la mutación, que también la hace cuando falla. La fila sigue en
+  // «Finalizando…» hasta que llega la relectura: antes, el botón se rehabilitaba en cuanto
+  // respondía la escritura, y un segundo toque daba un conflict de algo que había salido bien.
+  const [finalizandoDe, setFinalizandoDe] = useState<string | null>(null);
+  const finalizarAsignacionDe = async (idDestino: string) => {
+    if (!selected) return;
+    const idTarea = selected.ID_Tarea;
+    setFinalizandoDe(idDestino);
+    try {
+      await finalizarAsignacionM.mutateAsync({ id_tarea: idTarea, id_trabajador: idDestino });
+    } finally {
+      await releerAsignados(idTarea);
+      setFinalizandoDe(null);
+    }
   };
 
   const openDetalle = async (t: TareaUI) => {
+    apertura.current += 1;
     setConfirmAccion(null);
     setSelected(t);
     setDetalleComoGestor(isAdmin);
@@ -396,7 +442,7 @@ export default function Tareas() {
         commands.tareasGetTareaAsignados({ id_tarea: t.ID_Tarea }),
       ]);
 
-      setAdminDetalleAsignados(asigs as any);
+      setAdminDetalleAsignados(asigs);
 
       const finalTitulo = (tarea as any)?.Titulo ?? t.Titulo ?? "";
       const finalDesc = (tarea as any)?.Descripcion ?? t.Descripcion ?? "";
@@ -431,6 +477,7 @@ export default function Tareas() {
     if (!adminEditTitulo.trim()) return;
     if (!adminEditIdsAsignados.length) return;
 
+    const laMisma = apertura.current;
     setAdminSaving(true);
     try {
       await updateTareaM.mutateAsync({
@@ -445,8 +492,7 @@ export default function Tareas() {
         ids_trabajadores: adminEditIdsAsignados,
       });
 
-      setModalDetalle(false);
-      setSelected(null);
+      cerrarSiSigueAbierto(laMisma);
       // La invalidación en onSuccess recachea la lista sola.
     } finally {
       setAdminSaving(false);
@@ -461,14 +507,13 @@ export default function Tareas() {
   const confirmarBorrarTareaAdmin = async () => {
     if (!confirmAccion || confirmAccion.tipo !== "borrar_tarea") return;
 
+    const laMisma = apertura.current;
     setConfirmando(true);
     setAdminDeleting(true);
     try {
       await deleteTareaM.mutateAsync(confirmAccion.tarea.ID_Tarea);
 
-      setConfirmAccion(null);
-      setModalDetalle(false);
-      setSelected(null);
+      cerrarSiSigueAbierto(laMisma);
       // La invalidación en onSuccess recachea la lista sola.
     } finally {
       setAdminDeleting(false);
@@ -733,9 +778,11 @@ export default function Tareas() {
                     </button>
                   ) : (
                     <button
-                      onClick={conAviso(finalizar)}
-                      className="w-full rounded-xl bg-accent px-4 py-2.5 text-white hover:opacity-90 sm:w-auto sm:rounded-2xl"
-                      disabled={!id_trabajador}
+                      onClick={conAviso(finalizar, NO_SE_PUDO_FINALIZAR)}
+                      className="w-full rounded-xl bg-accent px-4 py-2.5 text-white hover:opacity-90 disabled:opacity-60 sm:w-auto sm:rounded-2xl"
+                      // Antes la lista entera se tapaba con «Cargando…» mientras se escribía; ahora
+                      // sólo este botón, para no mandarla dos veces (la segunda sería un conflict).
+                      disabled={!id_trabajador || marcarFinalizadaM.isPending}
                     >
                       Marcar como finalizada
                     </button>
@@ -869,6 +916,28 @@ export default function Tareas() {
                                         Fin: {fmtFechaHora(a.Finalizada_At)}
                                       </p>
                                     ) : null}
+                                    {/* RI-28-AUD: sólo viene cuando no la finalizó el propio asignado. */}
+                                    {a.Estado === "FINALIZADA" && a.Finalizada_Por_Nombre ? (
+                                      <p className="text-fg-subtle">
+                                        por {a.Finalizada_Por_Nombre}
+                                      </p>
+                                    ) : null}
+                                    {/* RI-28-AUD: la de otro, pendiente; la propia va por «Marcar la mía». */}
+                                    {a.Estado === "PENDIENTE" && a.ID_Trabajador !== id_trabajador ? (
+                                      <button
+                                        type="button"
+                                        onClick={conAviso(
+                                          () => finalizarAsignacionDe(a.ID_Trabajador),
+                                          NO_SE_PUDO_FINALIZAR,
+                                        )}
+                                        className="mt-1 rounded-lg border border-accent px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent-soft disabled:opacity-60"
+                                        disabled={adminSaving || adminDeleting || finalizandoDe !== null}
+                                      >
+                                        {finalizandoDe === a.ID_Trabajador
+                                          ? "Finalizando…"
+                                          : "Marcar como finalizada"}
+                                      </button>
+                                    ) : null}
                                   </div>
                                 </div>
                               ))}
@@ -903,7 +972,7 @@ export default function Tareas() {
                       </button>
                       {miAsignacionPendiente ? (
                         <button
-                          onClick={conAviso(finalizar)}
+                          onClick={conAviso(finalizar, NO_SE_PUDO_FINALIZAR)}
                           className="w-full rounded-xl border border-accent px-4 py-2.5 font-semibold text-accent hover:bg-accent-soft disabled:opacity-60 sm:w-auto sm:rounded-2xl"
                           disabled={adminSaving || adminDeleting || marcarFinalizadaM.isPending}
                         >

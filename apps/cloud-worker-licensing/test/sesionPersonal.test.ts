@@ -20,7 +20,9 @@
 //     o un PIN cambiado entre la marca y el lote no escribe (seguridad-7);
 //   · la huella del PIN es la del registro verificado: si cambia mientras se entra, la sesión nace
 //     muerta (seguridad-6);
-//   · la persona de otro RPC del Worker (`autorizarPersona`) y la baja del aparato.
+//   · la persona de otro RPC del Worker (`autorizarPersona`) y la baja del aparato;
+//   · RI-28-AUD: quien abre la comanda, añade la línea o finaliza la tarea es la persona de la sesión,
+//     aunque el cuerpo traiga el id de otra (9.17(2)); y lo que firmó cuenta como su historia (9.13).
 
 import { env as entorno } from "cloudflare:test";
 import { Hono } from "hono";
@@ -40,6 +42,7 @@ import {
 	type Negocio,
 } from "./helpers/negocioFirmado";
 import { enElHub } from "./helpers/hub";
+import { como, conElNegocio, filas, valor } from "./helpers/puertasDelDominio";
 import { montarMainEnElHub } from "./helpers/mainEnElHub";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { app } from "../src/app";
@@ -755,5 +758,184 @@ describe("la sesión y el permiso, otra vez dentro del lote", () => {
 		expect((await ruta.request("/sin-sesion", { headers: { "x-rol-de-prueba": "handy" } })).status).toBe(200);
 		expect(() => conPermiso("no.existe")).toThrow(/catálogo/);
 		expect(() => sinSesion(" ")).toThrow(/motivo/);
+	});
+});
+
+// ─── RI-28-AUD: quien firma es la persona de la sesión (9.17(2)) ─────────────────────────────────
+
+/** Encargada: gestiona las tareas de todos. */
+const ENCARGADA = "0192f7a4-3b1c-7d2e-8f00-00000000e0e0";
+/** Administradora: elimina fichas. */
+const ADMINISTRADORA = "0192f7a4-3b1c-7d2e-8f00-00000000f0f0";
+
+const SEMILLA_AUTORIA = [
+	"INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Sala')",
+	...["mesa-1", "mesa-2", "mesa-3"].map(
+		(m, i) =>
+			`INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('${m}', 'zona-1', '${i + 1}', 4, 0, 0, 'rect', 80, 80)`,
+	),
+	"INSERT INTO Categorias_Producto (ID_Categoria, Nombre) VALUES ('cat-1', 'Bebidas')",
+	"INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta) VALUES ('cafe', 'cat-1', 'Café', 130)",
+	`INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
+	 SELECT '${PEDRO}', ID_Rol, 'pedro@bar.test', 'h', 'Pedro' FROM Roles WHERE Nombre_Rol = 'Camarero'`,
+	`INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('t-pedro', '${PEDRO}')`,
+	// Ana, como la deja `pedirComoPersona` (entra sin PIN), para poder asignarle tareas antes de entrar.
+	`INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Sin_PIN)
+	 SELECT '${ANA}', ID_Rol, '${ANA}@persona.test', 'sin-pin', 'Ana', 1 FROM Roles WHERE Nombre_Rol = 'Camarero'`,
+	`INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('t-ana', '${ANA}')`,
+	// La comanda de Pedro, que abrió él: Ana le añade una línea.
+	`INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, ID_Trabajador, Fecha_Hora_Apertura, Estado, Abierta_Por)
+	 VALUES ('c-pedro', 'MESA', 'mesa-2', 't-pedro', '2026-11-14 10:00:00', 'Abierta', '${PEDRO}')`,
+	"INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-ana', 'Barrer', '2026-11-14 10:00:00')",
+	"INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-pedro', 'Fregar', '2026-11-14 10:00:00')",
+	"INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-de-los-dos', 'Reponer', '2026-11-14 10:00:00')",
+	"INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea-ana', 't-ana', '2026-11-14 10:00:00')",
+	"INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea-pedro', 't-pedro', '2026-11-14 10:00:00')",
+	"INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea-de-los-dos', 't-ana', '2026-11-14 10:00:00')",
+	"INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea-de-los-dos', 't-pedro', '2026-11-14 10:00:00')",
+];
+
+/** El negocio con su carta, sus mesas, Pedro, Ana y sus tareas, y una Main conectada y lista. */
+const conAutoria = (nombre: string, prueba: (n: Negocio) => Promise<void>) =>
+	conElNegocio(`ri-28-aud-${nombre}`, SEMILLA_AUTORIA, prueba);
+
+/** Ana entra en la Handy (ya sembrada, con su ficha). */
+const anaEntra = (n: Negocio) => como(n, { idUsuario: ANA, idTrabajador: "t-ana", sembrar: false });
+
+/** El estado de una asignación y quién la finalizó. */
+const asignacion = async (n: Negocio, tarea: string, trabajador: string) =>
+	(
+		await filas(
+			n,
+			"SELECT Estado AS estado, Finalizada_Por AS por FROM Tarea_Asignaciones WHERE ID_Tarea = ? AND ID_Trabajador = ?;",
+			tarea,
+			trabajador,
+		)
+	)[0];
+
+/** Lo que manda quien se hace pasar por Pedro: todos los nombres con los que alguna vez ha viajado alguien. */
+const COMO_PEDRO = {
+	id_usuario: PEDRO,
+	id_trabajador: "t-pedro",
+	id_trabajador_o_usuario: PEDRO,
+	abierta_por: PEDRO,
+	anadida_por: PEDRO,
+	finalizada_por: PEDRO,
+};
+
+const YA_FINALIZADA = "Esa tarea ya está finalizada.";
+
+describe("RI-28-AUD · lo que se firma sale de la sesión, no del cuerpo (9.17(2))", () => {
+	it("con la sesión de Ana y el id de Pedro en el cuerpo: Abierta_Por y Anadida_Por son de Ana", async () => {
+		await conAutoria("comandas", async (n) => {
+			const ana = await anaEntra(n);
+
+			// Mesas: abrir o retomar, y abrir.
+			expect((await ana("POST", "/v1/mesas/comandas/abrir-o-retomar", { ...COMO_PEDRO, id_mesa: "mesa-1" })).status).toBe(200);
+			expect((await ana("POST", "/v1/mesas/comandas", { ...COMO_PEDRO, id_mesa: "mesa-3" })).status).toBe(200);
+			// Una línea en la comanda de Pedro: la comanda sigue siendo de quien la abrió.
+			const linea = await ana("POST", "/v1/mesas/lineas", { ...COMO_PEDRO, id_comanda: "c-pedro", id_producto: "cafe", cantidad: 1 });
+			expect(linea.status).toBe(200);
+
+			// Venta rápida: el ticket, su línea y la línea que recrea un ticket que aquí aún no estaba.
+			const ticket = await ana("POST", "/v1/venta-rapida/comandas/barra", { ...COMO_PEDRO, id_comanda: "t-barra" });
+			expect([ticket.status, ticket.json?.id_comanda]).toEqual([200, "t-barra"]);
+			for (const [comanda, cantidad] of [["t-barra", 1], ["t-recreado", 2]] as const) {
+				const r = await ana("POST", "/v1/venta-rapida/lineas", { ...COMO_PEDRO, id_comanda: comanda, id_producto: "cafe", cantidad });
+				expect(r.status, comanda).toBe(200);
+			}
+
+			expect(await filas(n, "SELECT COALESCE(ID_Mesa, ID_Comanda) AS donde, Abierta_Por AS por FROM Comandas ORDER BY 1;")).toEqual([
+				{ donde: "mesa-1", por: ANA },
+				{ donde: "mesa-2", por: PEDRO },
+				{ donde: "mesa-3", por: ANA },
+				{ donde: "t-barra", por: ANA },
+				{ donde: "t-recreado", por: ANA },
+			]);
+			expect(await filas(n, "SELECT ID_Comanda AS comanda, Anadida_Por AS por FROM Detalle_Comanda ORDER BY 1;")).toEqual([
+				{ comanda: "c-pedro", por: ANA },
+				{ comanda: "t-barra", por: ANA },
+				{ comanda: "t-recreado", por: ANA },
+			]);
+		});
+	});
+
+	it("finalizar la propia con el id de Pedro: se finaliza la de Ana, firmada por Ana, y una sola vez", async () => {
+		await conAutoria("tarea-propia", async (n) => {
+			const ana = await anaEntra(n);
+			expect((await ana("POST", "/v1/tareas/tarea-de-los-dos/finalizar", COMO_PEDRO)).status).toBe(200);
+			expect(await asignacion(n, "tarea-de-los-dos", "t-ana")).toEqual({ estado: "FINALIZADA", por: ANA });
+			expect(await asignacion(n, "tarea-de-los-dos", "t-pedro")).toEqual({ estado: "PENDIENTE", por: null });
+
+			// Otra vez: ya está finalizada, con la frase de la Main, y no se vuelve a firmar.
+			const otra = await ana("POST", "/v1/tareas/tarea-de-los-dos/finalizar", {});
+			expect([otra.status, otra.json?.code, otra.json?.error, otra.json?.message]).toEqual([409, "conflict", "tarea_ya_finalizada", YA_FINALIZADA]);
+			expect(await asignacion(n, "tarea-de-los-dos", "t-ana")).toEqual({ estado: "FINALIZADA", por: ANA });
+		});
+	});
+
+	it("finalizar la de otro: sin tareas.gestionar, permiso_denegado; con él, firma quien gestiona; ya finalizada, 409; no asignada, 404", async () => {
+		await conAutoria("tarea-de-otro", async (n) => {
+			const ana = await anaEntra(n);
+			const sinPermiso = await ana("POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", { id_trabajador: "t-pedro" });
+			expect([sinPermiso.status, sinPermiso.json?.code]).toEqual([403, "permiso_denegado"]);
+			expect(await asignacion(n, "tarea-pedro", "t-pedro")).toEqual({ estado: "PENDIENTE", por: null });
+
+			const encargada = await como(n, { idUsuario: ENCARGADA, rol: "Encargado", deviceId: OTRA_HANDY });
+			// El cuerpo lleva el destinatario; quien firma, aunque el cuerpo diga otra cosa, es la encargada.
+			const hecha = await encargada("POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", { ...COMO_PEDRO, id_trabajador: "t-pedro" });
+			expect([hecha.status, hecha.json]).toEqual([200, { ok: true }]);
+			expect(await asignacion(n, "tarea-pedro", "t-pedro")).toEqual({ estado: "FINALIZADA", por: ENCARGADA });
+
+			// La de Ana en la compartida, por la encargada: después, ni ella ni Ana la vuelven a firmar.
+			expect((await encargada("POST", "/v1/tareas/tarea-de-los-dos/finalizar-asignacion", { id_trabajador: "t-ana" })).status).toBe(200);
+			const otraVez: [typeof ana, string, unknown][] = [
+				[encargada, "/v1/tareas/tarea-pedro/finalizar-asignacion", { id_trabajador: "t-pedro" }],
+				[ana, "/v1/tareas/tarea-de-los-dos/finalizar", {}],
+			];
+			for (const [quien, ruta, cuerpo] of otraVez) {
+				const r = await quien("POST", ruta, cuerpo);
+				expect([r.status, r.json?.error, r.json?.message], ruta).toEqual([409, "tarea_ya_finalizada", YA_FINALIZADA]);
+			}
+			expect(await asignacion(n, "tarea-pedro", "t-pedro")).toEqual({ estado: "FINALIZADA", por: ENCARGADA });
+			expect(await asignacion(n, "tarea-de-los-dos", "t-ana")).toEqual({ estado: "FINALIZADA", por: ENCARGADA });
+
+			// Una asignación que no existe: no se crea. Con su frase (no «a ti»: no es el asignado).
+			const ajena = await encargada("POST", "/v1/tareas/tarea-ana/finalizar-asignacion", { id_trabajador: "t-pedro" });
+			expect([ajena.status, ajena.json?.error]).toEqual([404, "asignacion_no_existe"]);
+			expect(await valor(n, "SELECT COUNT(*) FROM Tarea_Asignaciones WHERE ID_Tarea = 'tarea-ana';")).toBe(1);
+
+			// Los asignados dicen quién la finalizó sólo cuando no fue el propio asignado.
+			expect((await ana("POST", "/v1/tareas/tarea-ana/finalizar", {})).status).toBe(200);
+			const asignados = async (tarea: string) =>
+				(await encargada("GET", `/v1/tareas/${tarea}/asignados`)).json.map((f: any) => [f.ID_Trabajador, f.Estado, f.Finalizada_Por_Nombre]);
+			// `pedirComoPersona` siembra a la encargada con su id por nombre y sin apellido.
+			expect(await asignados("tarea-de-los-dos")).toEqual([
+				["t-ana", "FINALIZADA", ENCARGADA],
+				["t-pedro", "PENDIENTE", null],
+			]);
+			expect(await asignados("tarea-ana")).toEqual([["t-ana", "FINALIZADA", null]]);
+		});
+	});
+});
+
+describe("RI-28-AUD · lo que firmó cuenta como historia del trabajador (9.13)", () => {
+	it("quitar a quien sólo añadió una línea a la comanda de otro lo retira, no lo borra", async () => {
+		await conAutoria("historia", async (n) => {
+			const ana = await anaEntra(n);
+			expect((await ana("POST", "/v1/mesas/lineas", { id_comanda: "c-pedro", id_producto: "cafe", cantidad: 1 })).status).toBe(200);
+			// Su fichaje de hoy (sin él no entra, RI-83) también es historia: se quita, para que la única
+			// sea la línea.
+			await enLaBaseDe(n, (sql) => sql.exec("DELETE FROM Fichajes WHERE ID_Usuario = ?;", ANA));
+
+			const admin = await como(n, { idUsuario: ADMINISTRADORA, rol: "Administrador", deviceId: OTRA_HANDY });
+			const r = await admin("DELETE", "/v1/trabajadores/t-ana");
+			expect([r.status, r.json]).toEqual([200, { retirado: true }]);
+			expect(
+				await filas(n, "SELECT Archivado_En IS NOT NULL AS retirada, Estado AS estado FROM Usuarios WHERE ID_Usuario = ?;", ANA),
+			).toEqual([{ retirada: 1, estado: "Inactivo" }]);
+			// Y la línea sigue diciendo quién la añadió.
+			expect(await valor(n, "SELECT Anadida_Por FROM Detalle_Comanda WHERE ID_Comanda = 'c-pedro';")).toBe(ANA);
+		});
 	});
 });

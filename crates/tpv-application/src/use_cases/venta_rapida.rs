@@ -89,8 +89,16 @@ pub async fn get_detalles_ver_ticket(
 
 /* Escrituras */
 
+/// Recorta y descarta vacíos.
+fn limpio_opt(s: &str) -> Option<String> {
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// `id_usuario_actor`: RI-28-AUD, el usuario de la sesión (lo saca el comando del backend), que
+/// queda en `Comandas.Abierta_Por` si el ticket se crea.
 pub async fn create_comanda_barra(
     repo: &dyn VentaRapidaRepository,
+    id_usuario_actor: &str,
     input: VrCreateComandaBarraInput,
 ) -> AppResult<String> {
     let id_trabajador = input
@@ -98,12 +106,15 @@ pub async fn create_comanda_barra(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let get_or_create = input.get_or_create.unwrap_or(false);
-    repo.create_comanda_barra(id_trabajador, get_or_create)
+    repo.create_comanda_barra(id_trabajador, get_or_create, limpio_opt(id_usuario_actor))
         .await
 }
 
+/// `id_usuario_actor`: RI-28-AUD, el usuario de la sesión, que queda en
+/// `Detalle_Comanda.Anadida_Por`.
 pub async fn add_linea_comanda(
     repo: &dyn VentaRapidaRepository,
+    id_usuario_actor: &str,
     input: VrAddLineaComandaInput,
 ) -> AppResult<VrLineaAnadida> {
     if input.id_comanda.trim().is_empty() {
@@ -115,7 +126,7 @@ pub async fn add_linea_comanda(
     if !input.cantidad.is_finite() || input.cantidad <= 0.0 {
         return Err(AppError::validation("La cantidad tiene que ser mayor que cero."));
     }
-    repo.add_linea_comanda(&input.id_comanda, &input.id_producto, input.cantidad)
+    repo.add_linea_comanda(&input.id_comanda, &input.id_producto, input.cantidad, limpio_opt(id_usuario_actor))
         .await
 }
 
@@ -253,7 +264,11 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeRepo { cobros: Mutex<Vec<CobroFraccionado>> }
+    struct FakeRepo {
+        cobros: Mutex<Vec<CobroFraccionado>>,
+        /// RI-28-AUD: el autor que llega al puerto al crear el ticket y al añadir una línea.
+        autores: Mutex<Vec<Option<String>>>,
+    }
 
     #[async_trait]
     impl VentaRapidaRepository for FakeRepo {
@@ -264,13 +279,32 @@ mod tests {
         async fn get_lineas_comanda(&self, _: &str) -> AppResult<Vec<LineaComandaRow>> { panic!("no usado") }
         async fn get_index_rows(&self, _: Vec<String>) -> AppResult<Vec<IndexRow>> { panic!("no usado") }
         async fn get_detalles_ver_ticket(&self, _: &str) -> AppResult<Vec<VerTicketsDetalleRow>> { panic!("no usado") }
-        async fn create_comanda_barra(&self, _: Option<String>, _: bool) -> AppResult<String> { panic!("no usado") }
-        async fn add_linea_comanda(&self, _: &str, _: &str, _: f64) -> AppResult<VrLineaAnadida> { panic!("no usado") }
+        async fn create_comanda_barra(&self, _: Option<String>, _: bool, abierta_por: Option<String>) -> AppResult<String> {
+            self.autores.lock().unwrap().push(abierta_por);
+            Ok("c1".into())
+        }
+        async fn add_linea_comanda(&self, _: &str, _: &str, _: f64, anadida_por: Option<String>) -> AppResult<VrLineaAnadida> {
+            self.autores.lock().unwrap().push(anadida_por);
+            Ok(VrLineaAnadida { id_detalle: "d1".into(), precio_unitario: Dinero::CERO })
+        }
         async fn remove_last_unpaid_linea(&self, _: &str, _: &str) -> AppResult<bool> { panic!("no usado") }
         async fn delete_linea_if_unpaid(&self, _: &str, _: &str) -> AppResult<bool> { panic!("no usado") }
         async fn update_nota_detalle(&self, _: &str, _: Option<String>) -> AppResult<bool> { panic!("no usado") }
         async fn cobrar_fraccionado(&self, data: CobroFraccionado) -> AppResult<String> { self.cobros.lock().unwrap().push(data); Ok("T-000001".into()) }
         async fn delete_comanda_if_safe(&self, _: &str) -> AppResult<bool> { panic!("no usado") }
+    }
+
+    /// RI-28-AUD: el ticket y la línea llegan al puerto firmados por el usuario que pasa el comando
+    /// (el de la sesión), no por lo que traiga la entrada.
+    #[tokio::test]
+    async fn crear_el_ticket_y_anadir_una_linea_llevan_al_autor() {
+        let repo = FakeRepo::default();
+        create_comanda_barra(&repo, " u-ana ", VrCreateComandaBarraInput { id_trabajador: Some("t-pedro".into()), get_or_create: None })
+            .await
+            .unwrap();
+        let linea = VrAddLineaComandaInput { id_comanda: "c1".into(), id_producto: "p1".into(), cantidad: 1.0 };
+        add_linea_comanda(&repo, "u-ana", linea).await.unwrap();
+        assert_eq!(*repo.autores.lock().unwrap(), vec![Some("u-ana".to_string()), Some("u-ana".to_string())]);
     }
 
     #[test]

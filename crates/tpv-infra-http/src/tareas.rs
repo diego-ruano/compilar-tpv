@@ -115,11 +115,35 @@ impl TareasRepository for HttpTareasRepository {
     }
 
     /// SEC-SESION: se finaliza la asignación del trabajador de la sesión personal, que pone la nube;
-    /// el `id_trabajador` del puerto (lo usa la Main) no viaja en el cuerpo.
-    async fn marcar_finalizada(&self, id_tarea: &str, _id_trabajador: &str) -> AppResult<bool> {
+    /// el `id_trabajador` del puerto (lo usa la Main) no viaja en el cuerpo. Quien la finaliza
+    /// (RI-28-AUD) tampoco: la nube lo saca de la sesión.
+    async fn marcar_finalizada(
+        &self,
+        id_tarea: &str,
+        _id_trabajador: &str,
+        _id_usuario_actor: &str,
+    ) -> AppResult<bool> {
         let _: JsonValue = self
             .client
             .post_json(&format!("/v1/tareas/{id_tarea}/finalizar"), &json!({}))
+            .await?;
+        Ok(true)
+    }
+
+    /// RI-28-AUD: la asignación de otro. En el cuerpo va el DESTINATARIO (`id_trabajador`, de quién
+    /// es la asignación); quien la finaliza no viaja: la nube lo saca de la sesión personal.
+    async fn finalizar_asignacion(
+        &self,
+        id_tarea: &str,
+        id_trabajador: &str,
+        _id_usuario_actor: &str,
+    ) -> AppResult<bool> {
+        let _: JsonValue = self
+            .client
+            .post_json(
+                &format!("/v1/tareas/{id_tarea}/finalizar-asignacion"),
+                &json!({ "id_trabajador": id_trabajador }),
+            )
             .await?;
         Ok(true)
     }

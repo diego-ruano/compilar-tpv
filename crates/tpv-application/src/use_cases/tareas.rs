@@ -1,7 +1,7 @@
 //! Casos de uso de tareas. Local-First: validan con el dominio e invocan el puerto.
 
 use tpv_contracts::tareas::{
-    CreateTareaInput, FinalizarTareaInput, MisTareasArgs, MisTareasRow, SetAsignacionesTareaInput,
+    CreateTareaInput, FinalizarAsignacionInput, FinalizarTareaInput, MisTareasArgs, MisTareasRow, SetAsignacionesTareaInput,
     TareaAdminRow, TareaAsignadoRow, TareaIdArgs, TareaRow, TrabajadorUI, UpdateTareaInput,
 };
 use tpv_domain::notificaciones::{Destino, NuevaNotificacion, Severidad};
@@ -269,17 +269,42 @@ pub async fn vaciar_papelera(repo: &dyn TareasRepository) -> AppResult<i64> {
     repo.vaciar_papelera().await
 }
 
-pub async fn marcar_finalizada(
-    repo: &dyn TareasRepository,
-    input: FinalizarTareaInput,
-) -> AppResult<bool> {
-    if input.id_tarea.trim().is_empty() {
+/// Lo que comparten finalizar la propia y la de otro: la tarea, el trabajador de la asignación y
+/// quien la finaliza (RI-28-AUD: el usuario de la sesión, que el comando saca del backend).
+fn validar_finalizar(id_tarea: &str, id_trabajador: &str, id_usuario_actor: &str) -> AppResult<()> {
+    if id_tarea.trim().is_empty() {
         return Err(AppError::validation("Falta la tarea."));
     }
-    if input.id_trabajador.trim().is_empty() {
+    if id_trabajador.trim().is_empty() {
         return Err(AppError::validation("Falta el trabajador."));
     }
-    repo.marcar_finalizada(&input.id_tarea, &input.id_trabajador)
+    if id_usuario_actor.trim().is_empty() {
+        return Err(AppError::validation("Falta quién la finaliza."));
+    }
+    Ok(())
+}
+
+/// Finalizar la asignación propia. `id_usuario_actor` (el usuario de la sesión) queda en
+/// `Finalizada_Por` (RI-28-AUD).
+pub async fn marcar_finalizada(
+    repo: &dyn TareasRepository,
+    id_usuario_actor: &str,
+    input: FinalizarTareaInput,
+) -> AppResult<bool> {
+    validar_finalizar(&input.id_tarea, &input.id_trabajador, id_usuario_actor)?;
+    repo.marcar_finalizada(&input.id_tarea, &input.id_trabajador, id_usuario_actor.trim())
+        .await
+}
+
+/// RI-28-AUD: quien gestiona las tareas finaliza la asignación de otro. `input.id_trabajador` es el
+/// destinatario; quien la finaliza, `id_usuario_actor`, sale de la sesión.
+pub async fn finalizar_asignacion(
+    repo: &dyn TareasRepository,
+    id_usuario_actor: &str,
+    input: FinalizarAsignacionInput,
+) -> AppResult<bool> {
+    validar_finalizar(&input.id_tarea, &input.id_trabajador, id_usuario_actor)?;
+    repo.finalizar_asignacion(input.id_tarea.trim(), input.id_trabajador.trim(), id_usuario_actor.trim())
         .await
 }
 
@@ -307,7 +332,8 @@ mod tests {
         delete: Mutex<Vec<String>>,
         restaurar: Mutex<Vec<String>>,
         vaciada: Mutex<bool>,
-        finalizar: Mutex<Vec<(String, String)>>,
+        finalizar: Mutex<Vec<(String, String, String)>>,
+        finalizar_otra: Mutex<Vec<(String, String, String)>>,
     }
 
     /// Notifier falso: registra lo emitido en vez de persistir.
@@ -375,11 +401,18 @@ mod tests {
             *self.vaciada.lock().unwrap() = true;
             Ok(0)
         }
-        async fn marcar_finalizada(&self, id: &str, trab: &str) -> AppResult<bool> {
+        async fn marcar_finalizada(&self, id: &str, trab: &str, actor: &str) -> AppResult<bool> {
             self.finalizar
                 .lock()
                 .unwrap()
-                .push((id.to_string(), trab.to_string()));
+                .push((id.to_string(), trab.to_string(), actor.to_string()));
+            Ok(true)
+        }
+        async fn finalizar_asignacion(&self, id: &str, trab: &str, actor: &str) -> AppResult<bool> {
+            self.finalizar_otra
+                .lock()
+                .unwrap()
+                .push((id.to_string(), trab.to_string(), actor.to_string()));
             Ok(true)
         }
     }
@@ -596,6 +629,7 @@ mod tests {
                 asignada_at: "2026-01-01 00:00:00".into(),
                 estado: "PENDIENTE".into(),
                 finalizada_at: None,
+                finalizada_por_nombre: None,
             }],
             ..Default::default()
         };
@@ -645,6 +679,7 @@ mod tests {
                 asignada_at: "2026-01-01 00:00:00".into(),
                 estado: "PENDIENTE".into(),
                 finalizada_at: None,
+                finalizada_por_nombre: None,
             }],
             tarea: Some(TareaRow {
                 id_tarea: "tarea1".into(),
@@ -708,7 +743,7 @@ mod tests {
             id_trabajador: "  ".into(),
         };
         assert!(es_validacion(
-            marcar_finalizada(&repo, sin_trab).await.unwrap_err()
+            marcar_finalizada(&repo, "u1", sin_trab).await.unwrap_err()
         ));
 
         let sin_tarea = FinalizarTareaInput {
@@ -716,10 +751,34 @@ mod tests {
             id_trabajador: "w1".into(),
         };
         assert!(es_validacion(
-            marcar_finalizada(&repo, sin_tarea).await.unwrap_err()
+            marcar_finalizada(&repo, "u1", sin_tarea).await.unwrap_err()
         ));
 
+        // RI-28-AUD: sin quien la finaliza tampoco.
+        let sin_actor = FinalizarTareaInput { id_tarea: "t1".into(), id_trabajador: "w1".into() };
+        assert!(es_validacion(marcar_finalizada(&repo, " ", sin_actor).await.unwrap_err()));
+
         assert!(repo.finalizar.lock().unwrap().is_empty());
+    }
+
+    /// RI-28-AUD: finalizar la de otro valida lo mismo y pasa al puerto el destinatario y, aparte,
+    /// quien la finaliza (el usuario de la sesión).
+    #[tokio::test]
+    async fn finalizar_asignacion_valida_y_delega_con_el_actor() {
+        let repo = FakeRepo::default();
+        for (tarea, trab, actor) in [("", "w1", "u1"), ("t1", " ", "u1"), ("t1", "w1", "")] {
+            let input = FinalizarAsignacionInput { id_tarea: tarea.into(), id_trabajador: trab.into() };
+            assert!(es_validacion(finalizar_asignacion(&repo, actor, input).await.unwrap_err()));
+        }
+        assert!(repo.finalizar_otra.lock().unwrap().is_empty());
+
+        let input = FinalizarAsignacionInput { id_tarea: " t1 ".into(), id_trabajador: "w2".into() };
+        assert!(finalizar_asignacion(&repo, "u-jefe", input).await.unwrap());
+        assert_eq!(
+            *repo.finalizar_otra.lock().unwrap(),
+            vec![("t1".to_string(), "w2".to_string(), "u-jefe".to_string())]
+        );
+        assert!(repo.finalizar.lock().unwrap().is_empty(), "no es la propia");
     }
 
     #[tokio::test]
@@ -729,10 +788,10 @@ mod tests {
             id_tarea: "t1".into(),
             id_trabajador: "w1".into(),
         };
-        assert!(marcar_finalizada(&repo, input).await.unwrap());
+        assert!(marcar_finalizada(&repo, "u1", input).await.unwrap());
         assert_eq!(
             *repo.finalizar.lock().unwrap(),
-            vec![("t1".to_string(), "w1".to_string())]
+            vec![("t1".to_string(), "w1".to_string(), "u1".to_string())]
         );
     }
 

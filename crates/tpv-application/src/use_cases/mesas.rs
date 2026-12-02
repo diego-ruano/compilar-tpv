@@ -60,7 +60,9 @@ pub async fn get_comanda_abierta_by_mesa(
     repo.get_comanda_abierta_by_mesa(&args.id_mesa).await
 }
 
-fn datos_para_abrir(input: MesasAbrirComandaInput) -> AppResult<AbrirComandaData> {
+/// `id_usuario_actor`: RI-28-AUD, el usuario de la sesión, que el comando saca del backend (nunca
+/// de los argumentos) y queda en `Comandas.Abierta_Por` si la comanda se crea.
+fn datos_para_abrir(id_usuario_actor: &str, input: MesasAbrirComandaInput) -> AppResult<AbrirComandaData> {
     if input.id_mesa.trim().is_empty() {
         return Err(AppError::validation("Falta la mesa."));
     }
@@ -68,14 +70,16 @@ fn datos_para_abrir(input: MesasAbrirComandaInput) -> AppResult<AbrirComandaData
         id_mesa: input.id_mesa,
         id_trabajador_o_usuario: opt_id(input.id_usuario.or(input.id_trabajador)),
         id_reserva: opt_id(input.id_reserva),
+        abierta_por: opt_id(Some(id_usuario_actor.to_string())),
     })
 }
 
 pub async fn abrir_comanda(
     repo: &dyn MesasRepository,
+    id_usuario_actor: &str,
     input: MesasAbrirComandaInput,
 ) -> AppResult<Option<ComandaRow>> {
-    repo.abrir_comanda(datos_para_abrir(input)?).await
+    repo.abrir_comanda(datos_para_abrir(id_usuario_actor, input)?).await
 }
 
 /// Abrir o retomar la mesa en un paso: la comanda abierta (creada si no hay ninguna, con el
@@ -83,9 +87,10 @@ pub async fn abrir_comanda(
 /// en la Handy, un viaje en vez de cuatro.
 pub async fn abrir_o_retomar(
     repo: &dyn MesasRepository,
+    id_usuario_actor: &str,
     input: MesasAbrirComandaInput,
 ) -> AppResult<ComandaConLineasOut> {
-    repo.abrir_o_retomar_comanda(datos_para_abrir(input)?)
+    repo.abrir_o_retomar_comanda(datos_para_abrir(id_usuario_actor, input)?)
         .await?
         .ok_or_else(|| AppError::conflict("La mesa ya no tiene la cuenta abierta: vuelve a abrirla."))
 }
@@ -129,8 +134,10 @@ pub async fn get_lineas_comanda(
     repo.get_lineas_comanda(&args.id_comanda).await
 }
 
+/// `id_usuario_actor`: RI-28-AUD, el usuario de la sesión, que queda en `Detalle_Comanda.Anadida_Por`.
 pub async fn add_linea_comanda(
     repo: &dyn MesasRepository,
+    id_usuario_actor: &str,
     input: MesasAddLineaComandaInput,
 ) -> AppResult<Vec<tpv_contracts::mesas::MesaLineaComandaRow>> {
     if input.id_comanda.trim().is_empty() {
@@ -144,7 +151,8 @@ pub async fn add_linea_comanda(
     }
     // RI-27: el precio no viene de la pantalla; lo pone el repositorio desde el catálogo.
     let id = opt_id(input.id_usuario.or(input.id_trabajador));
-    repo.add_linea_comanda(&input.id_comanda, &input.id_producto, input.cantidad, id)
+    let anadida_por = opt_id(Some(id_usuario_actor.to_string()));
+    repo.add_linea_comanda(&input.id_comanda, &input.id_producto, input.cantidad, id, anadida_por)
         .await
 }
 

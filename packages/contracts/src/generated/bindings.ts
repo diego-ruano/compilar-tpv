@@ -1368,6 +1368,15 @@ export type FalloDeComando = {
 	veces: number,
 };
 
+/**
+ *  RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro. `id_trabajador` es
+ *  el DESTINATARIO (de quién es la asignación), no quien la finaliza: ése sale de la sesión.
+ */
+export type FinalizarAsignacionInput = {
+	id_tarea: string,
+	id_trabajador: string,
+};
+
 export type FinalizarTareaInput = {
 	id_tarea: string,
 	id_trabajador: string,
@@ -3352,6 +3361,12 @@ export type TareaAsignadoRow = {
 	Asignada_At: string,
 	Estado: string,
 	Finalizada_At: string | null,
+	/**
+	 *  RI-28-AUD: el nombre (Nombre y Apellido, como el resto de la fila) de quien la marcó
+	 *  finalizada, sólo cuando no fue el propio asignado (la finalizó quien gestiona las tareas).
+	 *  Si la finalizó él, o nadie, `null`.
+	 */
+	Finalizada_Por_Nombre: string | null,
 };
 
 /**  Argumento con sólo el id de tarea (get por id, asignados, borrar). */

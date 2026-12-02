@@ -110,6 +110,7 @@ import { reservaSaveSchema } from "../src/domains/reservas/reservas.schemas";
 import {
 	createTarea,
 	deleteTarea,
+	finalizarAsignacion,
 	marcarFinalizada,
 	setAsignacionesTarea,
 	updateTarea,
@@ -166,6 +167,14 @@ import casoTareaVaciar from "../../../tests/contract/casos/tareas/vaciar_papeler
 import goldenTareaVaciar from "../../../tests/contract/golden/tareas/vaciar_papelera.json";
 import casoTareaFinalizar from "../../../tests/contract/casos/tareas/marcar_finalizada.json";
 import goldenTareaFinalizar from "../../../tests/contract/golden/tareas/marcar_finalizada.json";
+import casoTareaFinalizarYa from "../../../tests/contract/casos/tareas/marcar_finalizada_ya_finalizada.json";
+import goldenTareaFinalizarYa from "../../../tests/contract/golden/tareas/marcar_finalizada_ya_finalizada.json";
+import casoTareaFinalizarAsig from "../../../tests/contract/casos/tareas/finalizar_asignacion.json";
+import goldenTareaFinalizarAsig from "../../../tests/contract/golden/tareas/finalizar_asignacion.json";
+import casoTareaFinalizarAsigYa from "../../../tests/contract/casos/tareas/finalizar_asignacion_ya_finalizada.json";
+import goldenTareaFinalizarAsigYa from "../../../tests/contract/golden/tareas/finalizar_asignacion_ya_finalizada.json";
+import casoTareaFinalizarAsigNo from "../../../tests/contract/casos/tareas/finalizar_asignacion_no_asignada.json";
+import goldenTareaFinalizarAsigNo from "../../../tests/contract/golden/tareas/finalizar_asignacion_no_asignada.json";
 import casoInvCreateLote from "../../../tests/contract/casos/inventario/create_lote.json";
 import goldenInvCreateLote from "../../../tests/contract/golden/inventario/create_lote.json";
 import casoInvCreateLoteExistente from "../../../tests/contract/casos/inventario/create_lote_id_existente.json";
@@ -367,6 +376,12 @@ import casoEliminarConHistoria from "../../../tests/contract/casos/trabajadores/
 import goldenEliminarConHistoria from "../../../tests/contract/golden/trabajadores/eliminar_con_historia.json";
 import casoEliminarSinHistoria from "../../../tests/contract/casos/trabajadores/eliminar_sin_historia.json";
 import goldenEliminarSinHistoria from "../../../tests/contract/golden/trabajadores/eliminar_sin_historia.json";
+import casoEliminarLineaAjena from "../../../tests/contract/casos/trabajadores/eliminar_con_linea_en_comanda_ajena.json";
+import goldenEliminarLineaAjena from "../../../tests/contract/golden/trabajadores/eliminar_con_linea_en_comanda_ajena.json";
+import casoEliminarAbiertaPor from "../../../tests/contract/casos/trabajadores/eliminar_con_comanda_abierta_por.json";
+import goldenEliminarAbiertaPor from "../../../tests/contract/golden/trabajadores/eliminar_con_comanda_abierta_por.json";
+import casoEliminarFinalizadaPor from "../../../tests/contract/casos/trabajadores/eliminar_con_tarea_finalizada_de_otro.json";
+import goldenEliminarFinalizadaPor from "../../../tests/contract/golden/trabajadores/eliminar_con_tarea_finalizada_de_otro.json";
 import goldenHorariosPredeterminado from "../../../tests/contract/golden/horarios/set_predeterminado_desde_semana.json";
 import casoLoginPunchEntrada from "../../../tests/contract/casos/login/punch_entrada.json";
 import goldenLoginPunchEntrada from "../../../tests/contract/golden/login/punch_entrada.json";
@@ -408,6 +423,20 @@ const CASOS = [
 	{ nombre: "tareas_restaurar", caso: casoTareaRestaurar, golden: goldenTareaRestaurar },
 	{ nombre: "tareas_vaciar_papelera", caso: casoTareaVaciar, golden: goldenTareaVaciar },
 	{ nombre: "tareas_marcar_finalizada", caso: casoTareaFinalizar, golden: goldenTareaFinalizar },
+	// RI-28-AUD: una ya finalizada no cambia `Finalizada_Por` (9.9), y la de otro.
+	{ nombre: "tareas_marcar_finalizada_ya_finalizada", caso: casoTareaFinalizarYa, golden: goldenTareaFinalizarYa },
+	{ nombre: "tareas_finalizar_asignacion", caso: casoTareaFinalizarAsig, golden: goldenTareaFinalizarAsig },
+	{
+		nombre: "tareas_finalizar_asignacion_ya_finalizada",
+		caso: casoTareaFinalizarAsigYa,
+		golden: goldenTareaFinalizarAsigYa,
+	},
+	// RI-28-AUD (revisión): la de otro que ya no tiene asignada: not_found (`asignacion_no_existe`).
+	{
+		nombre: "tareas_finalizar_asignacion_no_asignada",
+		caso: casoTareaFinalizarAsigNo,
+		golden: goldenTareaFinalizarAsigNo,
+	},
 	{ nombre: "inventario_create_lote", caso: casoInvCreateLote, golden: goldenInvCreateLote },
 	{
 		nombre: "inventario_create_lote_id_existente",
@@ -557,6 +586,14 @@ const CASOS = [
 	{ nombre: "horarios_marcar_libre", caso: casoMarcarLibre, golden: goldenMarcarLibre },
 	{ nombre: "trabajadores_eliminar_con_historia", caso: casoEliminarConHistoria, golden: goldenEliminarConHistoria },
 	{ nombre: "trabajadores_eliminar_sin_historia", caso: casoEliminarSinHistoria, golden: goldenEliminarSinHistoria },
+	// RI-28-AUD (9.13): una autoría en lo de otro es historia.
+	{ nombre: "trabajadores_eliminar_con_linea_en_comanda_ajena", caso: casoEliminarLineaAjena, golden: goldenEliminarLineaAjena },
+	{ nombre: "trabajadores_eliminar_con_comanda_abierta_por", caso: casoEliminarAbiertaPor, golden: goldenEliminarAbiertaPor },
+	{
+		nombre: "trabajadores_eliminar_con_tarea_finalizada_de_otro",
+		caso: casoEliminarFinalizadaPor,
+		golden: goldenEliminarFinalizadaPor,
+	},
 	{ nombre: "login_punch_entrada", caso: casoLoginPunchEntrada, golden: goldenLoginPunchEntrada },
 	{ nombre: "login_punch_salida", caso: casoLoginPunchSalida, golden: goldenLoginPunchSalida },
 	{
@@ -646,6 +683,38 @@ function aplicarSalvoStockCambiado(hub: any, sql: any, built: any): void {
 		aplicar(hub, sql, built);
 	} catch (e) {
 		if (!(e instanceof GuardaIncumplida && e.code === "stock_cambiado")) throw e;
+	}
+}
+
+/**
+ * RI-28-AUD: quien finaliza una tarea, la sesión del caso (`id_usuario_actor`). Obligatorio, como en el
+ * arnés de Rust (`actor_de_la_tarea`): si cada lado pusiera otro por defecto, un caso que no lo dijera
+ * escribiría `Finalizada_Por` distinto en cada lado (revisión 21 de Codex).
+ */
+function actorDeLaTarea(caso: any): string {
+	const actor = caso.entrada.id_usuario_actor;
+	if (typeof actor !== "string" || !actor) throw new Error("un caso de tareas dice quién la finaliza (id_usuario_actor)");
+	return actor;
+}
+
+/**
+ * Un caso con `rechazo` (`"conflict"`, `"not_found"`) describe lo que la Main rechaza con ese código: aquí
+ * lo rechaza la guarda del comando que dice `guardas[rechazo]` (SYNC-30) y no deja nada. Sin `rechazo`,
+ * el comando tiene que entrar.
+ */
+function aplicarSalvoRechazo(
+	hub: any,
+	sql: any,
+	built: any,
+	rechazo: string | undefined,
+	guardas: Partial<Record<"conflict" | "not_found", string>>,
+): void {
+	try {
+		aplicar(hub, sql, built);
+		expect(rechazo, "el worker escribió lo que la Main rechaza").toBeUndefined();
+	} catch (e) {
+		const esperada = rechazo === "conflict" || rechazo === "not_found" ? guardas[rechazo] : undefined;
+		if (!(esperada && e instanceof GuardaIncumplida && e.code === esperada)) throw e;
 	}
 }
 
@@ -751,13 +820,30 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 			aplicar(hub, sql, vaciarPapelera());
 			return;
 		}
+		// RI-28-AUD: quien la finaliza llega del caso (`id_usuario_actor`), que hace de sesión
+		// (`actor(c).idUsuario` en la ruta). Una ya finalizada la rechaza la guarda del lote
+		// (`tarea_ya_finalizada`) donde la Main contesta `conflict`, y no deja nada.
 		case "tareas.marcar_finalizada": {
-			aplicar(
+			aplicarSalvoRechazo(
 				hub,
 				sql,
 				marcarFinalizada(caso.entrada.id_tarea, {
 					id_trabajador: caso.entrada.id_trabajador,
-				} as any),
+				} as any, actorDeLaTarea(caso)),
+				caso.entrada.rechazo,
+				{ conflict: "tarea_ya_finalizada", not_found: "tarea_no_asignada" },
+			);
+			return;
+		}
+		case "tareas.finalizar_asignacion": {
+			aplicarSalvoRechazo(
+				hub,
+				sql,
+				finalizarAsignacion(caso.entrada.id_tarea, {
+					id_trabajador: caso.entrada.id_trabajador,
+				} as any, actorDeLaTarea(caso)),
+				caso.entrada.rechazo,
+				{ conflict: "tarea_ya_finalizada", not_found: "asignacion_no_existe" },
 			);
 			return;
 		}
@@ -904,6 +990,7 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 				createComandaBarra(
 					{ id_comanda: caso.entrada.id_comanda, id_trabajador: null, get_or_create: false } as any,
 					null,
+					caso.entrada.id_usuario_actor ?? null,
 				),
 			);
 			return;
@@ -915,7 +1002,7 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 			aplicar(
 				hub,
 				sql,
-				addLinea(caso.entrada as any, datosVr.ivaPercent, datosVr.nombre, datosVr.precio),
+				addLinea(caso.entrada as any, datosVr.ivaPercent, datosVr.nombre, datosVr.precio, caso.entrada.id_usuario_actor ?? null),
 			);
 			return;
 		}
@@ -1021,7 +1108,7 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 			return;
 		}
 		case "mesas.abrir_comanda": {
-			aplicar(hub, sql, abrirComanda({ id_mesa: caso.entrada.id_mesa } as any, null, null));
+			aplicar(hub, sql, abrirComanda({ id_mesa: caso.entrada.id_mesa } as any, null, null, caso.entrada.id_usuario_actor ?? null));
 			return;
 		}
 		case "mesas.set_trabajador_if_null": {
@@ -1042,7 +1129,7 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 				id_mesa: caso.entrada.id_mesa,
 				id_trabajador_o_usuario: caso.entrada.id_trabajador_o_usuario ?? null,
 				id_reserva: caso.entrada.id_reserva ?? null,
-			});
+			}, caso.entrada.id_usuario_actor ?? null);
 			if (plan) aplicar(hub, sql, plan);
 			return;
 		}
@@ -1070,6 +1157,7 @@ async function aplicarComando(hub: any, sql: any, db: any, caso: any): Promise<v
 					datos.ivaPercent,
 					datos.nombre,
 					datos.precio,
+					caso.entrada.id_usuario_actor ?? null,
 				),
 			);
 			return;
@@ -1385,9 +1473,10 @@ describe("una comanda cobrada no admite líneas (INC-20261030-016)", () => {
 			null,
 			"Cafe",
 			130 as any,
+			null,
 		);
 	const lineaBarra = (idComanda: string) =>
-		addLinea({ id_comanda: idComanda, id_producto: "cafe", cantidad: 1 } as any, null, "Cafe", 130 as any);
+		addLinea({ id_comanda: idComanda, id_producto: "cafe", cantidad: 1 } as any, null, "Cafe", 130 as any, null);
 
 	/** El error con el que la nube rechaza el comando, o `null` si entra. */
 	function rechazo(hub: any, sql: any, built: any): string | null {
@@ -1660,11 +1749,11 @@ describe("un alta con un id que ya existe no toca la fila (AUD-16)", () => {
 	}
 
 	const lineaGin = (idDetalle: string, idComanda: string) =>
-		addLinea({ id_detalle: idDetalle, id_comanda: idComanda, id_producto: "gin", cantidad: 50 } as any, 21, "Gin", 900 as any);
+		addLinea({ id_detalle: idDetalle, id_comanda: idComanda, id_producto: "gin", cantidad: 50 } as any, 21, "Gin", 900 as any, null);
 	const lineaCafe = (idDetalle: string, idComanda: string, cantidad: number) =>
-		addLinea({ id_detalle: idDetalle, id_comanda: idComanda, id_producto: "cafe", cantidad } as any, 10, "Cafe", 130 as any);
+		addLinea({ id_detalle: idDetalle, id_comanda: idComanda, id_producto: "cafe", cantidad } as any, 10, "Cafe", 130 as any, null);
 	const ticket = (idComanda: string, idTrabajador: string) =>
-		createComandaBarra({ id_comanda: idComanda, id_trabajador: null, get_or_create: false } as any, idTrabajador);
+		createComandaBarra({ id_comanda: idComanda, id_trabajador: null, get_or_create: false } as any, idTrabajador, null);
 
 	it("lo que se replica a la Main es un alta pura", () => {
 		for (const built of [lineaGin("L", "T"), ticket("mesa_cobrada", "t-luis")]) {

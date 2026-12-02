@@ -112,6 +112,8 @@ impl VentaRapidaRepository for HttpVentaRapidaRepository {
         &self,
         _id_trabajador: Option<String>,
         get_or_create: bool,
+        // RI-28-AUD: quien abre el ticket lo pone la nube desde la sesión personal.
+        _abierta_por: Option<String>,
     ) -> AppResult<String> {
         let body = json!({
             "id_comanda": uuid::Uuid::now_v7().to_string(),
@@ -131,6 +133,8 @@ impl VentaRapidaRepository for HttpVentaRapidaRepository {
         id_comanda: &str,
         id_producto: &str,
         cantidad: f64,
+        // RI-28-AUD: quien la añade lo pone la nube desde la sesión personal; no viaja.
+        _anadida_por: Option<String>,
     ) -> AppResult<VrLineaAnadida> {
         let body = json!({
             "id_detalle": uuid::Uuid::now_v7().to_string(),

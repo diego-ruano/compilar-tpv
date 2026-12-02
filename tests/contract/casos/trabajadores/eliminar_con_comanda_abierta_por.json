@@ -1,0 +1,22 @@
+{
+  "descripcion": "RI-28-AUD: eliminar a Ana, cuya única historia es haber abierto la comanda de la mesa de Pedro (Comandas.Abierta_Por; el responsable es Pedro). Se retira, no se borra, y la comanda sigue apuntándole.",
+  "comando": "trabajadores.eliminar",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-ana', 'rol-1', 'ana@x.com', 'h', 'Ana', 'Activo');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-pedro', 'rol-1', 'pedro@x.com', 'h', 'Pedro', 'Activo');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-ana', 'user-ana');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-pedro', 'user-pedro');",
+    "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 0, 0, 'rect', 80, 80);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, ID_Trabajador, Fecha_Hora_Apertura, Estado, Abierta_Por) VALUES ('comanda-pedro', 'MESA', 'mesa-1', 'trab-pedro', '2000-01-01 12:00:00', 'Abierta', 'user-ana');"
+  ],
+  "entrada": {
+    "id_trabajador": "trab-ana"
+  },
+  "snapshot": {
+    "Usuarios": "SELECT ID_Usuario, Estado, CASE WHEN Archivado_En IS NOT NULL THEN 1 ELSE 0 END AS Retirado FROM Usuarios",
+    "Trabajadores": "SELECT ID_Trabajador, ID_Usuario FROM Trabajadores",
+    "Comandas": "SELECT ID_Comanda, ID_Trabajador, Abierta_Por FROM Comandas"
+  }
+}

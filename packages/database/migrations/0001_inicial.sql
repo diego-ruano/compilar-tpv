@@ -656,7 +656,12 @@ CREATE TABLE IF NOT EXISTS Comandas (
   -- escribe, desde la sesion (en la Main la de Rust, en la nube la sesion personal), nunca desde lo
   -- que manda el cliente. Abierta_Por: quien abrio la comanda. Solo en el INSERT: no cambia aunque
   -- cambie el responsable (ID_Trabajador).
-  Abierta_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
+  -- Las tres van SIN FK a Usuarios, como ID_Usuario_Cocinero: un lado puede borrar de verdad a un
+  -- usuario (alli no tiene historia) mientras el otro, sin red, escribe una autoria suya, y con la FK
+  -- esa fila no entraria al replicar (ni el cobro que cuelga de la linea). Quien tiene autorias en
+  -- un lado no se borra alli (HISTORIA_DEL_TRABAJADOR); la de la carrera se queda como un id sin
+  -- nombre (las lecturas van por LEFT JOIN).
+  Abierta_Por TEXT,
   FOREIGN KEY (ID_Mesa) REFERENCES Mesas(ID_Mesa),
   FOREIGN KEY (ID_Reserva) REFERENCES Reservas(ID_Reserva),
   FOREIGN KEY (ID_Cliente) REFERENCES Clientes(ID_Cliente),
@@ -727,7 +732,7 @@ CREATE TABLE IF NOT EXISTS Detalle_Comanda (
   ID_Usuario_Cocinero TEXT,
   -- RI-28-AUD (ver Comandas.Abierta_Por): quien anadio la linea. Va en la propia linea y solo en su
   -- INSERT: una linea puede pasar a otra comanda (la baja de un cobro la devuelve a la mesa) y la sigue.
-  Anadida_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
+  Anadida_Por TEXT,
   FOREIGN KEY (ID_Comanda) REFERENCES Comandas(ID_Comanda),
   FOREIGN KEY (ID_Producto) REFERENCES Productos(ID_Producto) ON DELETE SET NULL
 );
@@ -948,7 +953,7 @@ CREATE TABLE IF NOT EXISTS Tarea_Asignaciones (
   Finalizada_At DATETIME,
   -- RI-28-AUD (ver Comandas.Abierta_Por): quien la marco finalizada, el propio asignado o quien
   -- gestiona las tareas. Se escribe al pasar de PENDIENTE a finalizada y no se vuelve a tocar.
-  Finalizada_Por TEXT REFERENCES Usuarios(ID_Usuario) ON DELETE SET NULL,
+  Finalizada_Por TEXT,
   PRIMARY KEY (ID_Tarea, ID_Trabajador),
   FOREIGN KEY (ID_Tarea) REFERENCES Tareas(ID_Tarea) ON DELETE CASCADE,
   FOREIGN KEY (ID_Trabajador) REFERENCES Trabajadores(ID_Trabajador) ON DELETE CASCADE

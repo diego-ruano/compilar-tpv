@@ -38,6 +38,23 @@ pub trait TareasRepository: Send + Sync {
     async fn restaurar_tarea(&self, id_tarea: &str) -> AppResult<bool>;
     /// Vacía la papelera: borrado definitivo. Devuelve cuántas tareas se han borrado.
     async fn vaciar_papelera(&self) -> AppResult<i64>;
-    /// Marca finalizada la asignación de un trabajador en una tarea. Error si no existe.
-    async fn marcar_finalizada(&self, id_tarea: &str, id_trabajador: &str) -> AppResult<bool>;
+    /// Marca finalizada la asignación propia (`id_trabajador`, el de la sesión). `not_found` si no
+    /// existe; `conflict` si ya estaba finalizada (RI-28-AUD: `Finalizada_Por` no se reescribe).
+    /// `id_usuario_actor` es el usuario de la sesión, que queda en `Finalizada_Por`; en la Handy no
+    /// viaja (lo pone la nube desde la sesión personal).
+    async fn marcar_finalizada(
+        &self,
+        id_tarea: &str,
+        id_trabajador: &str,
+        id_usuario_actor: &str,
+    ) -> AppResult<bool>;
+    /// RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro
+    /// (`id_trabajador`, el destinatario). Lo mismo que `marcar_finalizada`, con su ruta propia en la
+    /// nube (`POST /v1/tareas/{id}/finalizar-asignacion`).
+    async fn finalizar_asignacion(
+        &self,
+        id_tarea: &str,
+        id_trabajador: &str,
+        id_usuario_actor: &str,
+    ) -> AppResult<bool>;
 }

@@ -1,6 +1,7 @@
 {
   "Comandas": [
     {
+      "Abierta_Por": null,
       "Estado": "Abierta",
       "ID_Comanda": "comanda-1",
       "ID_Mesa": "mesa-1",

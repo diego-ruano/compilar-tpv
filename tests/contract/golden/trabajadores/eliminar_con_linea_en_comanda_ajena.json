@@ -1,0 +1,30 @@
+{
+  "Detalle_Comanda": [
+    {
+      "Anadida_Por": "user-ana",
+      "ID_Detalle": "det-1"
+    }
+  ],
+  "Trabajadores": [
+    {
+      "ID_Trabajador": "trab-ana",
+      "ID_Usuario": "user-ana"
+    },
+    {
+      "ID_Trabajador": "trab-pedro",
+      "ID_Usuario": "user-pedro"
+    }
+  ],
+  "Usuarios": [
+    {
+      "Estado": "Inactivo",
+      "ID_Usuario": "user-ana",
+      "Retirado": 1
+    },
+    {
+      "Estado": "Activo",
+      "ID_Usuario": "user-pedro",
+      "Retirado": 0
+    }
+  ]
+}

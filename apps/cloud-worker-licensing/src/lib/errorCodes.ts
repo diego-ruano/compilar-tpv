@@ -296,6 +296,12 @@ export const MENSAJES: Readonly<Record<string, string>> = {
 	producto_archivado: "Ese producto ya no está en la carta. Vuelve a abrir la carta y elige otro.",
 	// INC-20261030-010: el mismo texto que da la Main (`MSG_TAREA_NO_ASIGNADA`).
 	tarea_no_asignada: "Esa tarea ya no está asignada a ti. Actualiza la lista.",
+	// RI-28-AUD: lo mismo al finalizar la de otro (quien gestiona las tareas): quien la finaliza no es
+	// el asignado, así que no se le dice «a ti». El mismo texto que la Main (`MSG_ASIGNACION_NO_EXISTE`).
+	asignacion_no_existe: "Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.",
+	// RI-28-AUD: la guarda de finalizar (la propia o la de otro): ya está finalizada y no se vuelve a
+	// firmar. El mismo texto que la Main (`MSG_TAREA_YA_FINALIZADA`).
+	tarea_ya_finalizada: "Esa tarea ya está finalizada.",
 	// INC-20261030-016: el mismo texto que da la Main (`COMANDA_COBRADA`).
 	comanda_cobrada:
 		"Esa cuenta ya no está abierta: se ha cobrado o cerrado. Ciérrala y vuelve a abrir la mesa o un ticket nuevo.",

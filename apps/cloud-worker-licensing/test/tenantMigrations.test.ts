@@ -72,10 +72,12 @@ describe("migraciones del tenant", () => {
 		});
 	});
 
-	// SEC-SESION / RI-28-AUD: en el SQLite del DO las columnas de autoría tienen su FK a Usuarios con
-	// `ON DELETE SET NULL`, y las horas del enlace su CHECK, y los dos se cumplen, como en la Main
-	// (`migrations.rs::autoria_y_horas_del_enlace_con_su_fk_y_su_check`).
-	it("las columnas de autoría quedan con su FK a Usuarios y las horas del enlace con su CHECK", async () => {
+	// SEC-SESION / RI-28-AUD: en el SQLite del DO las columnas de autoría van SIN FK a Usuarios (si un
+	// lado borra a un usuario mientras el otro, sin red, escribe una autoría suya, la fila tiene que
+	// entrar al replicar: con la FK, `loteEnBruto` la rechazaba para siempre, y con ella el cobro que
+	// cuelga de la línea), y las horas del enlace con su CHECK, como en la Main
+	// (`migrations.rs::autoria_sin_fk_y_horas_del_enlace_con_su_check`).
+	it("las columnas de autoría quedan sin FK a Usuarios y las horas del enlace con su CHECK", async () => {
 		await enElHub("autoria-y-enlace", async (hub: any) => {
 			const sql = hub.state.storage.sql;
 			await migrarBaseLocal(hub.state.storage);
@@ -84,7 +86,7 @@ describe("migraciones del tenant", () => {
 				const fk = sql
 					.exec(`SELECT "table" AS t, "to" AS a, on_delete AS d FROM pragma_foreign_key_list('${tabla}') WHERE "from" = ?`, columna)
 					.toArray();
-				expect(fk, `${tabla}.${columna}`).toEqual([{ t: "Usuarios", a: "ID_Usuario", d: "SET NULL" }]);
+				expect(fk, `${tabla}.${columna}`).toEqual([]);
 			}
 
 			for (const horas of [0, 721]) {
@@ -93,18 +95,15 @@ describe("migraciones del tenant", () => {
 			sql.exec("UPDATE Business_Settings SET Horas_Enlace_Handy = 720 WHERE ID = 1;");
 			expect(sql.exec("SELECT Horas_Enlace_Handy AS h FROM Business_Settings WHERE ID = 1;").toArray()[0].h).toBe(720);
 
-			// Borrar al usuario deja la autoría en NULL sin tocar la comanda (el runner deja las FK
-			// encendidas).
+			// La carrera: la comanda y la línea de un autor que aquí ya no existe entran (el runner deja
+			// las FK encendidas), y `foreign_key_check`, que es lo que mira `loteEnBruto`, no encuentra
+			// nada roto.
+			sql.exec("INSERT INTO Comandas (ID_Comanda, Fecha_Hora_Apertura, Canal, Abierta_Por) VALUES ('c-nadie', '2030-01-01', 'BARRA', 'u-nadie');");
 			sql.exec(
-				"INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('u-borrar', '00000000-0000-7000-8000-000000000002', 'ana@bar', 'x', 'Ana');",
+				"INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, Nombre_Producto, Cantidad, Precio_Unitario, Anadida_Por) VALUES ('d-nadie', 'c-nadie', 'Cafe', 1, 130, 'u-nadie');",
 			);
-			sql.exec("INSERT INTO Comandas (ID_Comanda, Fecha_Hora_Apertura, Canal, Abierta_Por) VALUES ('c-autor', '2030-01-01', 'BARRA', 'u-borrar');");
-			sql.exec("DELETE FROM Usuarios WHERE ID_Usuario = 'u-borrar';");
-			expect(sql.exec("SELECT Abierta_Por AS a FROM Comandas WHERE ID_Comanda = 'c-autor';").toArray()).toEqual([{ a: null }]);
-			// Un autor que no existe no entra.
-			expect(() =>
-				sql.exec("INSERT INTO Comandas (ID_Comanda, Fecha_Hora_Apertura, Canal, Abierta_Por) VALUES ('c-nadie', '2030-01-01', 'BARRA', 'u-nadie');"),
-			).toThrow(/FOREIGN KEY/);
+			expect(sql.exec("SELECT Abierta_Por AS a FROM Comandas WHERE ID_Comanda = 'c-nadie';").toArray()).toEqual([{ a: "u-nadie" }]);
+			expect(sql.exec("PRAGMA foreign_key_check;").toArray()).toEqual([]);
 		});
 	});
     it("RI-48 impone los valores de dominio en el SQL de la nube", async () => {

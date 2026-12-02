@@ -145,10 +145,15 @@ export async function getTareaAsignados(
 				t.Puesto,
 				a.Asignada_At,
 				a.Estado,
-				a.Finalizada_At
+				a.Finalizada_At,
+				-- RI-28-AUD: quien la finalizó, sólo si no fue el propio asignado. La misma expresión
+				-- que la Main (get_tarea_asignados en tpv-infra-sqlite/src/tareas.rs).
+				CASE WHEN a.Finalizada_Por IS NOT NULL AND a.Finalizada_Por <> t.ID_Usuario
+				     THEN TRIM(f.Nombre || ' ' || COALESCE(f.Apellido, '')) END AS Finalizada_Por_Nombre
 			FROM Tarea_Asignaciones a
 			JOIN Trabajadores t ON t.ID_Trabajador = a.ID_Trabajador
 			JOIN Usuarios u ON u.ID_Usuario = t.ID_Usuario
+			LEFT JOIN Usuarios f ON f.ID_Usuario = a.Finalizada_Por
 			WHERE a.ID_Tarea = ?1
 			ORDER BY u.Nombre ASC;
 		`,

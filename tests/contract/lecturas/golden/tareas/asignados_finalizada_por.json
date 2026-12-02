@@ -1,0 +1,52 @@
+[
+  {
+    "Apellido": "Gomez",
+    "Asignada_At": "2026-05-01 10:00:00",
+    "Estado": "PENDIENTE",
+    "Finalizada_At": null,
+    "Finalizada_Por_Nombre": null,
+    "ID_Trabajador": "trab-ana",
+    "Nombre": "Ana",
+    "Puesto": "Camarera"
+  },
+  {
+    "Apellido": null,
+    "Asignada_At": "2026-05-01 10:00:00",
+    "Estado": "FINALIZADA",
+    "Finalizada_At": "2026-05-02 18:00:00",
+    "Finalizada_Por_Nombre": "Carla Ruiz",
+    "ID_Trabajador": "trab-beto",
+    "Nombre": "Beto",
+    "Puesto": "Cocinero"
+  },
+  {
+    "Apellido": "Lopez",
+    "Asignada_At": "2026-05-01 10:00:00",
+    "Estado": "FINALIZADA",
+    "Finalizada_At": "2026-05-02 19:00:00",
+    "Finalizada_Por_Nombre": null,
+    "ID_Trabajador": "trab-dani",
+    "Nombre": "Dani",
+    "Puesto": "Camarero"
+  },
+  {
+    "Apellido": "Mora",
+    "Asignada_At": "2026-05-01 10:00:00",
+    "Estado": "FINALIZADA",
+    "Finalizada_At": "2026-05-02 20:00:00",
+    "Finalizada_Por_Nombre": "Beto",
+    "ID_Trabajador": "trab-eva",
+    "Nombre": "Eva",
+    "Puesto": "Barra"
+  },
+  {
+    "Apellido": null,
+    "Asignada_At": "2026-05-01 10:00:00",
+    "Estado": "FINALIZADA",
+    "Finalizada_At": "2026-05-02 21:00:00",
+    "Finalizada_Por_Nombre": null,
+    "ID_Trabajador": "trab-fran",
+    "Nombre": "Fran",
+    "Puesto": "Office"
+  }
+]

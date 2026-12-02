@@ -546,17 +546,20 @@ export function setPredeterminadoDesdeSemana(
  * ¿Tiene historia el trabajador `?1` (su usuario, `?2`)? Mismo SQL que `HISTORIA_DEL_TRABAJADOR` en
  * `tpv-infra-sqlite/src/trabajadores.rs`: lo que firmó o registró y hay que conservar. Lo que sólo
  * es plan (turnos de hoy en adelante, el horario predeterminado, tareas pendientes) no cuenta.
+ * RI-28-AUD: también lo que firmó en otras filas: las comandas que abrió (`Abierta_Por`), las líneas
+ * que añadió aunque la comanda sea de otro (`Anadida_Por`) y las tareas que finalizó a otros
+ * (`Finalizada_Por`).
  */
 const HISTORIA_DEL_TRABAJADOR = `(EXISTS (SELECT 1 FROM Fichajes WHERE ID_Usuario = ?2)
 	OR EXISTS (SELECT 1 FROM Pagos WHERE ID_Usuario_Cobrador = ?2 OR Anulado_Por = ?2 OR ID_Trabajador_Cobrador = ?1)
-	OR EXISTS (SELECT 1 FROM Comandas WHERE ID_Trabajador = ?1)
+	OR EXISTS (SELECT 1 FROM Comandas WHERE ID_Trabajador = ?1 OR Abierta_Por = ?2)
 	OR EXISTS (SELECT 1 FROM Movimientos_Caja WHERE ID_Usuario = ?2 OR ID_Trabajador = ?1)
 	OR EXISTS (SELECT 1 FROM Movimientos_Stock WHERE ID_Usuario = ?2)
 	OR EXISTS (SELECT 1 FROM Cierres_Caja WHERE ID_Usuario = ?2 OR Reabierto_Por = ?2)
 	OR EXISTS (SELECT 1 FROM Cierre_Rectificaciones WHERE ID_Usuario = ?2)
 	OR EXISTS (SELECT 1 FROM Aperturas_Cajon WHERE ID_Usuario = ?2)
-	OR EXISTS (SELECT 1 FROM Detalle_Comanda WHERE ID_Usuario_Cocinero = ?2)
-	OR EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Trabajador = ?1 AND Estado <> 'PENDIENTE')
+	OR EXISTS (SELECT 1 FROM Detalle_Comanda WHERE ID_Usuario_Cocinero = ?2 OR Anadida_Por = ?2)
+	OR EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE (ID_Trabajador = ?1 AND Estado <> 'PENDIENTE') OR Finalizada_Por = ?2)
 	OR EXISTS (SELECT 1 FROM Asignacion_Turnos WHERE ID_Trabajador = ?1 AND Fecha < date('now','localtime')))`;
 
 const retirado = (id: string) =>

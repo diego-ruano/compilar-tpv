@@ -126,13 +126,33 @@ export function useVaciarPapelera() {
   });
 }
 
-/** Marca una tarea como finalizada para un trabajador; invalida la caché si el backend confirma. */
+/**
+ * Marca la tarea propia como finalizada. Invalida la feature haya ido bien o no (RI-28-AUD): si otro
+ * ya la finalizó (`conflict`, «Esa tarea ya está finalizada.») o se la quitaron (`not_found`), lo
+ * que hay en caché está viejo y la lista, los contadores y el detalle tienen que enseñar lo de verdad.
+ */
 export function useMarcarTareaFinalizada() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: commands.tareasMarcarTareaFinalizada,
-    onSuccess: (ok) => {
-      if (ok) void qc.invalidateQueries({ queryKey: tareasKeys.all });
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: tareasKeys.all });
+    },
+  });
+}
+
+/**
+ * RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro (`id_trabajador` es
+ * el destinatario; quien la finaliza sale de la sesión). Invalida la feature entera —la lista de
+ * gestión (el progreso), las propias y los contadores— también cuando falla: un `conflict` (otro la
+ * finalizó antes) o un `not_found` (se la quitaron) dicen que la caché está vieja.
+ */
+export function useFinalizarAsignacion() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: commands.tareasFinalizarAsignacion,
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: tareasKeys.all });
     },
   });
 }

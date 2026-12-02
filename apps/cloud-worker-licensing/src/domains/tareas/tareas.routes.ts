@@ -129,10 +129,23 @@ tareasRoutes.delete("/:id", conPermiso("tareas.gestionar"), async (c) => {
 // SEC-SESION: finaliza la asignación del trabajador de la sesión; el cuerpo ya no lleva a quién (el de
 // una Handy de antes se ignora). Que la tarea la tenga asignada lo decide la guarda del comando, dentro
 // del lote (SYNC-30): si no, `tarea_no_asignada`. Sin ficha de trabajador no tiene ninguna asignada.
+// RI-28-AUD: `Finalizada_Por` es el usuario de la sesión, y una ya finalizada no se vuelve a firmar
+// (`tarea_ya_finalizada`, guarda del lote y `AND Estado = 'PENDIENTE'` en la sentencia).
 tareasRoutes.post("/:id/finalizar", conPermiso("tareas.propias"), cuerpoOpcional(S.finalizarTareaSchema), async (c) => {
 	const id = parseId(c.req.param("id"));
 	if (id == null) return badRequest(c, "id_tarea_invalido");
-	const { idTrabajador } = actor(c);
-	await apply(c, cmd.marcarFinalizada(id, { id_trabajador: idTrabajador ?? "" }));
+	const { idTrabajador, idUsuario } = actor(c);
+	await apply(c, cmd.marcarFinalizada(id, { id_trabajador: idTrabajador ?? "" }, idUsuario));
+	return c.json({ ok: true });
+});
+
+// RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro (el gate de
+// `tareas_finalizar_asignacion` en la Main). El cuerpo lleva el DESTINATARIO; quien la finaliza sale
+// de la sesión. Las guardas del lote: la asignación existe (`asignacion_no_existe`) y sigue pendiente
+// (`tarea_ya_finalizada`).
+tareasRoutes.post("/:id/finalizar-asignacion", conPermiso("tareas.gestionar"), cuerpo(S.finalizarAsignacionSchema), async (c) => {
+	const id = parseId(c.req.param("id"));
+	if (id == null) return badRequest(c, "id_tarea_invalido");
+	await apply(c, cmd.finalizarAsignacion(id, c.req.valid("json"), actor(c).idUsuario));
 	return c.json({ ok: true });
 });

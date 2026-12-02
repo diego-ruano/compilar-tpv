@@ -4,7 +4,7 @@ use tauri::State;
 
 use tpv_application::use_cases::tareas as uc;
 use tpv_contracts::tareas::{
-    CreateTareaInput, FinalizarTareaInput, MisTareasArgs, MisTareasRow, SetAsignacionesTareaInput,
+    CreateTareaInput, FinalizarAsignacionInput, FinalizarTareaInput, MisTareasArgs, MisTareasRow, SetAsignacionesTareaInput,
     TareaAdminRow, TareaAsignadoRow, TareaIdArgs, TareaRow, TrabajadorUI, UpdateTareaInput,
 };
 use crate::AppState;
@@ -153,8 +153,23 @@ pub async fn tareas_marcar_tarea_finalizada(
     state: State<'_, AppState>,
     mut args: FinalizarTareaInput,
 ) -> Result<bool, AppErrorDto> {
-    // RI-28: solo la asignación propia; la finalización por un administrador queda aplazada.
-    args.id_trabajador = state.exigir_permiso("tareas.propias").await?.id_trabajador.ok_or_else(|| AppErrorDto::from("No tienes una ficha de trabajador"))?;
+    // RI-28: solo la asignación propia (la de otro, `tareas_finalizar_asignacion`). RI-28-AUD: quien
+    // la finaliza es el usuario de la sesión.
+    let sesion = state.exigir_permiso("tareas.propias").await?;
+    args.id_trabajador = sesion.id_trabajador.clone().ok_or_else(|| AppErrorDto::from("No tienes una ficha de trabajador"))?;
     let repo = state.tareas_repo().await?;
-    Ok(uc::marcar_finalizada(repo.as_ref(), args).await?)
+    Ok(uc::marcar_finalizada(repo.as_ref(), &sesion.id_usuario, args).await?)
+}
+
+/// RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro. `input.id_trabajador`
+/// es el destinatario; quien la finaliza sale de la sesión, nunca de los argumentos.
+#[tauri::command]
+#[specta::specta]
+pub async fn tareas_finalizar_asignacion(
+    state: State<'_, AppState>,
+    input: FinalizarAsignacionInput,
+) -> Result<bool, AppErrorDto> {
+    let sesion = state.exigir_permiso("tareas.gestionar").await?;
+    let repo = state.tareas_repo().await?;
+    Ok(uc::finalizar_asignacion(repo.as_ref(), &sesion.id_usuario, input).await?)
 }

@@ -1,0 +1,32 @@
+{
+  "Tarea_Asignaciones": [
+    {
+      "Estado": "FINALIZADA",
+      "Finalizada_Por": "user-enc",
+      "ID_Tarea": "tarea-1",
+      "ID_Trabajador": "trab-pedro"
+    }
+  ],
+  "Trabajadores": [
+    {
+      "ID_Trabajador": "trab-enc",
+      "ID_Usuario": "user-enc"
+    },
+    {
+      "ID_Trabajador": "trab-pedro",
+      "ID_Usuario": "user-pedro"
+    }
+  ],
+  "Usuarios": [
+    {
+      "Estado": "Inactivo",
+      "ID_Usuario": "user-enc",
+      "Retirado": 1
+    },
+    {
+      "Estado": "Activo",
+      "ID_Usuario": "user-pedro",
+      "Retirado": 0
+    }
+  ]
+}

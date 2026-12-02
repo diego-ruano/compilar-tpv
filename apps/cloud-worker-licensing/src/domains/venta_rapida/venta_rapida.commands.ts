@@ -59,9 +59,14 @@ function idStep(saveAs: string, provided?: string) {
 	return { kind: "value", saveAs, sql: "SELECT ?1;", args: [id] };
 }
 
+/**
+ * RI-28-AUD: `abiertaPor` es el ID de USUARIO de quien abre el ticket (`actor(c).idUsuario`), sólo en
+ * el INSERT: una comanda que ya existe no se toca (AUD-16), tampoco su autor.
+ */
 export function createComandaBarra(
 	input: CreateComandaBarraInput,
 	idTrabajadorReal: string | null,
+	abiertaPor: string | null,
 ): BuiltCommand {
 	const steps: any[] = [
 		idStep("id_comanda", input.id_comanda),
@@ -79,12 +84,13 @@ export function createComandaBarra(
 					Total_Comanda,
 					ID_Trabajador,
 					ID_Mesa,
-					Canal
+					Canal,
+					Abierta_Por
 				)
-				VALUES (?1, datetime('now','localtime'), 'Abierta', 0, ?2, NULL, ?3)
+				VALUES (?1, datetime('now','localtime'), 'Abierta', 0, ?2, NULL, ?3, ?4)
 				ON CONFLICT(ID_Comanda) DO NOTHING;
 			`,
-			args: [REF_ID_COMANDA, idTrabajadorReal, CANAL_BARRA],
+			args: [REF_ID_COMANDA, idTrabajadorReal, CANAL_BARRA, abiertaPor],
 		},
 	];
 
@@ -103,6 +109,9 @@ export function addLinea(
 	ivaPercent: number | null,
 	nombreProducto: string | null,
 	precio: Dinero,
+	// RI-28-AUD: el ID de USUARIO de quien añade la línea (`actor(c).idUsuario`): `Anadida_Por` de la
+	// línea y, si hay que recrear el ticket, su `Abierta_Por`. Sólo en los INSERT.
+	anadidaPor: string | null,
 ): BuiltCommand {
 	return {
 		commandName: "vr_add_linea_comanda",
@@ -127,12 +136,13 @@ export function addLinea(
 								Total_Comanda,
 								ID_Trabajador,
 								ID_Mesa,
-								Canal
+								Canal,
+								Abierta_Por
 							)
-							VALUES (?1, datetime('now','localtime'), 'Abierta', 0, NULL, NULL, ?2)
+							VALUES (?1, datetime('now','localtime'), 'Abierta', 0, NULL, NULL, ?2, ?3)
 							ON CONFLICT(ID_Comanda) DO NOTHING;
 						`,
-						args: [input.id_comanda, CANAL_BARRA],
+						args: [input.id_comanda, CANAL_BARRA, anadidaPor],
 					},
 					{
 						// INC-20261030-016: sólo entra en un ticket abierto. En la nube lo decide la
@@ -151,9 +161,10 @@ export function addLinea(
 								Precio_Unitario,
 								Notas,
 								Estado_Cocina,
-								IVA_Percent
+								IVA_Percent,
+								Anadida_Por
 							)
-							SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, 'PENDIENTE', ?7
+							SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, 'PENDIENTE', ?7, ?8
 							WHERE EXISTS (SELECT 1 FROM Comandas WHERE ID_Comanda = ?2 AND Estado = 'Abierta')
 							ON CONFLICT(ID_Detalle) DO NOTHING;
 						`,
@@ -165,6 +176,7 @@ export function addLinea(
 							input.cantidad,
 							precio,
 							ivaPercent,
+							anadidaPor,
 						],
 					},
 					{

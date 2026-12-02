@@ -1,6 +1,7 @@
 {
   "Comandas": [
     {
+      "Abierta_Por": "user-1",
       "Canal": "BARRA",
       "Estado": "Abierta",
       "ID_Mesa": null,

@@ -501,11 +501,13 @@ mod tests {
     }
 
     /// SEC-SESION / RI-28-AUD: la 0001 tiene las horas del enlace de la Handy (con su CHECK, y el
-    /// valor por defecto en la fila que nace con ella) y la autoría de comandas, líneas y tareas con su
-    /// FK a `Usuarios` `ON DELETE SET NULL`. Lo mismo comprueba el worker en el SQLite del DO
-    /// (`tenantMigrations.test.ts`).
+    /// valor por defecto en la fila que nace con ella) y la autoría de comandas, líneas y tareas SIN FK
+    /// a `Usuarios`: si un lado borra a un usuario mientras el otro, sin red, escribe una autoría suya,
+    /// la fila tiene que entrar al replicar (con la FK, la línea y el cobro que cuelga de ella se
+    /// rechazaban para siempre en la nube o se quedaban en cuarentena en la Main). Lo mismo comprueba
+    /// el worker en el SQLite del DO (`tenantMigrations.test.ts`).
     #[test]
-    fn autoria_y_horas_del_enlace_con_su_fk_y_su_check() {
+    fn autoria_sin_fk_y_horas_del_enlace_con_su_check() {
         let (conn, dir) = open_temp();
         run(&conn).unwrap();
 
@@ -524,51 +526,29 @@ mod tests {
             ("Detalle_Comanda", "Anadida_Por"),
             ("Tarea_Asignaciones", "Finalizada_Por"),
         ] {
-            let fk: (String, String, String) = conn
-                .query_row(
-                    &format!(
-                        "SELECT \"table\", \"to\", on_delete FROM pragma_foreign_key_list('{tabla}') WHERE \"from\" = ?1;"
-                    ),
-                    params![columna],
-                    |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?)),
-                )
-                .unwrap();
-            assert_eq!(fk, ("Usuarios".into(), "ID_Usuario".into(), "SET NULL".into()), "{tabla}.{columna}");
+            let fks = scalar_i64(
+                &conn,
+                &format!("SELECT COUNT(*) FROM pragma_foreign_key_list('{tabla}') WHERE \"from\" = '{columna}';"),
+            );
+            assert_eq!(fks, 0, "{tabla}.{columna} no lleva FK");
         }
 
+        // La carrera: una autoría de un usuario que en este lado ya no existe entra igual, y la línea
+        // (de la que colgaría el cobro) también.
         conn.execute_batch(
             "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre)
-               VALUES ('u', '00000000-0000-7000-8000-000000000002', 'ana@bar', 'x', 'Ana'),
-                      ('u-luis', '00000000-0000-7000-8000-000000000004', 'luis@bar', 'x', 'Luis');
+               VALUES ('u-luis', '00000000-0000-7000-8000-000000000004', 'luis@bar', 'x', 'Luis');
              INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('t', 'u-luis');
              INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Abierta_Por)
-               VALUES ('c', 'BARRA', '2030-01-01 12:00:00', 'u');
+               VALUES ('c', 'BARRA', '2030-01-01 12:00:00', 'u-borrado');
              INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, Nombre_Producto, Cantidad, Precio_Unitario, Anadida_Por)
-               VALUES ('d', 'c', 'Cafe', 1, 130, 'u');
+               VALUES ('d', 'c', 'Cafe', 1, 130, 'u-borrado');
              INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('ta', 'Barrer', '2030-01-01');
              INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por)
-               VALUES ('ta', 't', '2030-01-01', 'FINALIZADA', '2030-01-01', 'u');",
+               VALUES ('ta', 't', '2030-01-01', 'FINALIZADA', '2030-01-01', 'u-borrado');",
         )
-        .unwrap();
-        assert!(
-            conn.execute(
-                "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Abierta_Por) \
-                 VALUES ('c2', 'BARRA', '2030-01-01 12:00:00', 'nadie');",
-                [],
-            )
-            .is_err(),
-            "un autor que no existe no entra"
-        );
-
-        // Borrar al usuario deja la autoría en NULL y conserva las filas.
-        conn.execute("DELETE FROM Usuarios WHERE ID_Usuario = 'u';", []).unwrap();
-        for sql in [
-            "SELECT COUNT(*) FROM Comandas WHERE ID_Comanda = 'c' AND Abierta_Por IS NULL;",
-            "SELECT COUNT(*) FROM Detalle_Comanda WHERE ID_Detalle = 'd' AND Anadida_Por IS NULL;",
-            "SELECT COUNT(*) FROM Tarea_Asignaciones WHERE ID_Tarea = 'ta' AND Finalizada_Por IS NULL;",
-        ] {
-            assert_eq!(scalar_i64(&conn, sql), 1, "{sql}");
-        }
+        .expect("una autoría de un usuario que ya no existe entra");
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check;"), 0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

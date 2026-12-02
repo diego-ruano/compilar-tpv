@@ -1,0 +1,25 @@
+{
+  "descripcion": "RI-28-AUD (9.13): eliminar a Ana, cuya única historia es una línea que añadió a la comanda de Pedro (Detalle_Comanda.Anadida_Por). Eso es historia: se retira (Estado Inactivo y Archivado_En), no se borra, y la línea sigue apuntándole.",
+  "comando": "trabajadores.eliminar",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-ana', 'rol-1', 'ana@x.com', 'h', 'Ana', 'Activo');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-pedro', 'rol-1', 'pedro@x.com', 'h', 'Pedro', 'Activo');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-ana', 'user-ana');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-pedro', 'user-pedro');",
+    "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
+    "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 0, 0, 'rect', 80, 80);",
+    "INSERT INTO Categorias_Producto (ID_Categoria, Nombre) VALUES ('cat-1', 'Bebidas');",
+    "INSERT INTO Productos (ID_Producto, ID_Categoria, Nombre, Precio_Venta, IVA_Percent) VALUES ('prod-1', 'cat-1', 'Cerveza', 300, 21.0);",
+    "INSERT INTO Comandas (ID_Comanda, Canal, ID_Mesa, ID_Trabajador, Fecha_Hora_Apertura, Estado, Abierta_Por) VALUES ('comanda-pedro', 'MESA', 'mesa-1', 'trab-pedro', '2000-01-01 12:00:00', 'Abierta', 'user-pedro');",
+    "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario, IVA_Percent, Anadida_Por) VALUES ('det-1', 'comanda-pedro', 'prod-1', 'Cerveza', 1, 300, 21.0, 'user-ana');"
+  ],
+  "entrada": {
+    "id_trabajador": "trab-ana"
+  },
+  "snapshot": {
+    "Usuarios": "SELECT ID_Usuario, Estado, CASE WHEN Archivado_En IS NOT NULL THEN 1 ELSE 0 END AS Retirado FROM Usuarios",
+    "Trabajadores": "SELECT ID_Trabajador, ID_Usuario FROM Trabajadores",
+    "Detalle_Comanda": "SELECT ID_Detalle, Anadida_Por FROM Detalle_Comanda"
+  }
+}

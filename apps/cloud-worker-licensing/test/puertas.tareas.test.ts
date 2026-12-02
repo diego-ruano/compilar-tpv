@@ -99,6 +99,41 @@ describe("SEC-SESION · /v1/tareas: gestionar las de todos pide tareas.gestionar
 		});
 	});
 
+	// RI-28-AUD: finalizar la asignación de otro es gestionar (el gate de `tareas_finalizar_asignacion`
+	// en la Main). El cuerpo lleva a quién; quien firma sale de la sesión (`sesionPersonal.test.ts`).
+	it("finalizar la asignación de otro: sin sesión, sesion_caducada; sin el permiso, permiso_denegado; con él, entra", async () => {
+		await conTareas("finalizar-asignacion", async (n) => {
+			const ruta: Ruta[] = [["POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", { id_trabajador: "t-pedro" }]];
+			const firmada = () => valor(n, "SELECT Finalizada_Por FROM Tarea_Asignaciones WHERE ID_Tarea = 'tarea-pedro';");
+
+			expect(await respuestas(sinNadie(n), ruta)).toEqual(todas(ruta, 403, "sesion_caducada"));
+			expect(await respuestas(await ana(n), ruta)).toEqual(todas(ruta, 403, "permiso_denegado"));
+			expect([await estado(n, "tarea-pedro", "t-pedro"), await firmada()]).toEqual(["PENDIENTE", null]);
+
+			const encargada = await como(n, { idUsuario: ENCARGADA, rol: "Encargado", deviceId: OTRA_HANDY });
+			expect(await respuestas(encargada, ruta)).toEqual(todas(ruta, 200, null));
+			expect([await estado(n, "tarea-pedro", "t-pedro"), await firmada()]).toEqual(["FINALIZADA", ENCARGADA]);
+
+			// A nadie (en blanco), lo dice como la Main.
+			const sinQuien = await encargada("POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", { id_trabajador: "  " });
+			expect([sinQuien.status, sinQuien.json?.code, sinQuien.json?.message]).toEqual([400, "validation", "Falta el trabajador."]);
+			// Ni un null, ni un número, ni sin la clave: la Main no los deserializa. Antes `z.coerce`
+			// los convertía en "null", "5" o "undefined" y llegaban a la guarda (404 tarea_no_asignada).
+			for (const cuerpoMalo of [{ id_trabajador: null }, { id_trabajador: 5 }, {}]) {
+				const r = await encargada("POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", cuerpoMalo);
+				expect([r.status, r.json?.code, r.json?.message], JSON.stringify(cuerpoMalo)).toEqual([400, "validation", "Falta el trabajador."]);
+			}
+			// La de alguien que no la tiene asignada: no se le dice «a ti», que no es el asignado.
+			const deNadie = await encargada("POST", "/v1/tareas/tarea-pedro/finalizar-asignacion", { id_trabajador: "t-nadie" });
+			expect([deNadie.status, deNadie.json?.code, deNadie.json?.error, deNadie.json?.message]).toEqual([
+				404,
+				"not_found",
+				"asignacion_no_existe",
+				"Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.",
+			]);
+		});
+	});
+
 	it("la Main lee lo de gestionar como siempre", async () => {
 		await conTareas("gestionar-main", async (n) => {
 			expect(await respuestas(laMain(n), LEER_TODAS)).toEqual(todas(LEER_TODAS, 200, null));

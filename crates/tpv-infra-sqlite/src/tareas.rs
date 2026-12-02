@@ -251,10 +251,15 @@ impl TareasRepository for SqliteTareasRepository {
               t.Puesto,
               a.Asignada_At,
               a.Estado,
-              a.Finalizada_At
+              a.Finalizada_At,
+              -- RI-28-AUD: quien la finalizo, solo si no fue el propio asignado. El worker usa la
+              -- misma expresion (`tareas.queries.ts`).
+              CASE WHEN a.Finalizada_Por IS NOT NULL AND a.Finalizada_Por <> t.ID_Usuario
+                   THEN TRIM(f.Nombre || ' ' || COALESCE(f.Apellido, '')) END AS Finalizada_Por_Nombre
             FROM Tarea_Asignaciones a
             JOIN Trabajadores t ON t.ID_Trabajador = a.ID_Trabajador
             JOIN Usuarios u ON u.ID_Usuario = t.ID_Usuario
+            LEFT JOIN Usuarios f ON f.ID_Usuario = a.Finalizada_Por
             WHERE a.ID_Tarea = ?1
             ORDER BY u.Nombre ASC;
         "#;
@@ -275,6 +280,7 @@ impl TareasRepository for SqliteTareasRepository {
                 asignada_at: v_string(row.get_value(4).map_err(db_err)?).unwrap_or_default(),
                 estado: tpv_domain::estados::EstadoAsignacion::desde_texto(&v_string(row.get_value(5).map_err(db_err)?).unwrap_or_default()).map_err(db_err)?.como_texto().to_string(),
                 finalizada_at: v_string(row.get_value(6).map_err(db_err)?),
+                finalizada_por_nombre: v_string(row.get_value(7).map_err(db_err)?),
             });
         }
 
@@ -556,37 +562,96 @@ impl TareasRepository for SqliteTareasRepository {
         res
     }
 
-    async fn marcar_finalizada(&self, id_tarea: &str, id_trabajador: &str) -> AppResult<bool> {
-        let g = self.db.write().await;
-        let conn = &g;
-
-        let affected = conn
-            .execute(
-                r#"
-                UPDATE Tarea_Asignaciones
-                SET
-                  Estado = 'FINALIZADA',
-                  Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime'))
-                WHERE ID_Tarea = ?1
-                  AND ID_Trabajador = ?2;
-                "#,
-                vec![Value::Text(id_tarea.to_string()), Value::Text(id_trabajador.to_string())],
-            )
-            .await
-            .map_err(db_err)?;
-
-        if affected == 0 {
-            return Err(AppError::not_found(MSG_TAREA_NO_ASIGNADA));
-        }
-
-        Ok(true)
+    async fn marcar_finalizada(
+        &self,
+        id_tarea: &str,
+        id_trabajador: &str,
+        id_usuario_actor: &str,
+    ) -> AppResult<bool> {
+        finalizar(&self.db, id_tarea, id_trabajador, id_usuario_actor, MSG_TAREA_NO_ASIGNADA).await
     }
+
+    async fn finalizar_asignacion(
+        &self,
+        id_tarea: &str,
+        id_trabajador: &str,
+        id_usuario_actor: &str,
+    ) -> AppResult<bool> {
+        finalizar(&self.db, id_tarea, id_trabajador, id_usuario_actor, MSG_ASIGNACION_NO_EXISTE).await
+    }
+}
+
+/// Finaliza la asignación (`id_tarea`, `id_trabajador`) en nombre de `id_usuario_actor`: la propia o
+/// la de otro, que en la Main son lo mismo (en la nube, dos rutas con su puerta).
+///
+/// RI-28-AUD: `Finalizada_Por` se escribe una vez. La asignación tiene que existir (si no,
+/// `not_found` con `sin_asignacion`, INC-20261030-010: «a ti» en la propia, «a ese trabajador» en la de
+/// otro, porque quien la finaliza no es el asignado) y estar pendiente (si no, `conflict` con la frase de la guarda
+/// `tarea_ya_finalizada` del worker). Se mira antes con el escritor cogido —una sentencia que no
+/// cambia nada también se capturaría en el outbox y se replicaría— y la sentencia lleva además
+/// `AND Estado = 'PENDIENTE'`, para que quien la aplique después no reescriba quién la finalizó.
+async fn finalizar(
+    db: &Arc<Db>,
+    id_tarea: &str,
+    id_trabajador: &str,
+    id_usuario_actor: &str,
+    sin_asignacion: &str,
+) -> AppResult<bool> {
+    let g = db.write().await;
+    let conn = &g;
+    let args = vec![Value::Text(id_tarea.to_string()), Value::Text(id_trabajador.to_string())];
+
+    let pendiente = select_one_i64(
+        conn,
+        "SELECT Estado = 'PENDIENTE' FROM Tarea_Asignaciones WHERE ID_Tarea = ?1 AND ID_Trabajador = ?2 LIMIT 1;",
+        args.clone(),
+    )
+    .await?;
+    match pendiente {
+        None => return Err(AppError::not_found(sin_asignacion)),
+        Some(0) => return Err(AppError::conflict(MSG_TAREA_YA_FINALIZADA)),
+        Some(_) => {}
+    }
+
+    let mut args = args;
+    args.push(Value::Text(id_usuario_actor.to_string()));
+    let affected = conn
+        .execute(
+            r#"
+            UPDATE Tarea_Asignaciones
+            SET
+              Estado = 'FINALIZADA',
+              Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime')),
+              Finalizada_Por = ?3
+            WHERE ID_Tarea = ?1
+              AND ID_Trabajador = ?2
+              AND Estado = 'PENDIENTE';
+            "#,
+            args,
+        )
+        .await
+        .map_err(db_err)?;
+
+    if affected == 0 {
+        return Err(AppError::conflict(MSG_TAREA_YA_FINALIZADA));
+    }
+
+    Ok(true)
 }
 
 /// INC-20261030-010: finalizar una tarea que no es tuya (te la quitaron, o la pantalla se quedó con
 /// una ajena al perder el permiso de gestión). El mismo texto que `tarea_no_asignada` en el worker,
 /// que antes la daba por buena sin tocar nada.
 pub(crate) const MSG_TAREA_NO_ASIGNADA: &str = "Esa tarea ya no está asignada a ti. Actualiza la lista.";
+
+/// RI-28-AUD: lo mismo al finalizar la de otro (quien gestiona las tareas): quien la finaliza no es el
+/// asignado, así que no se le dice «a ti». El mismo texto que `asignacion_no_existe` en el worker.
+pub(crate) const MSG_ASIGNACION_NO_EXISTE: &str =
+    "Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.";
+
+/// RI-28-AUD: finalizar una asignación que ya está finalizada (dos toques, o la finalizó otro a la
+/// vez). La misma frase que la guarda `tarea_ya_finalizada` del worker.
+pub(crate) const MSG_TAREA_YA_FINALIZADA: &str = "Esa tarea ya está finalizada.";
 
 #[cfg(test)]
 mod tests_finalizar {
@@ -604,20 +669,88 @@ mod tests_finalizar {
         (db, repo)
     }
 
-    #[tokio::test]
-    async fn finalizar_una_tarea_que_no_es_tuya_se_rechaza_y_dice_que_hacer() {
-        let (_db, repo) = preparar().await;
-        let e = repo.marcar_finalizada("tarea", "t").await.unwrap_err();
-        assert!(matches!(&e, AppError::NotFound(m) if m == MSG_TAREA_NO_ASIGNADA), "{e:?}");
+    /// Con la asignación de Ana pendiente y otro usuario, Pedro Ruiz, que gestiona las tareas.
+    async fn con_asignacion() -> (Arc<Db>, SqliteTareasRepository) {
+        let (db, repo) = preparar().await;
+        db.write().await.raw().execute_batch(
+            "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Apellido, Estado) SELECT 'jefe', ID_Rol, 'jefe@bar.test', 'h', 'Pedro', 'Ruiz', 'Activo' FROM Roles WHERE Nombre_Rol = 'Administrador';
+             INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea', 't', '2026-10-30 10:00:00');",
+        ).await.unwrap();
+        (db, repo)
+    }
+
+    async fn finalizada_por(db: &Arc<Db>) -> Option<String> {
+        crate::consultas::select_one_string(
+            &db.read().await,
+            "SELECT Finalizada_Por FROM Tarea_Asignaciones WHERE ID_Tarea = 'tarea' AND ID_Trabajador = 't';",
+            vec![],
+        )
+        .await
+        .unwrap()
+    }
+
+    fn es_ya_finalizada(e: &AppError) -> bool {
+        matches!(e, AppError::Conflict(m) if m == MSG_TAREA_YA_FINALIZADA)
     }
 
     #[tokio::test]
-    async fn finalizar_la_tuya_la_marca() {
-        let (db, repo) = preparar().await;
-        db.write().await.raw().execute_batch(
-            "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At) VALUES ('tarea', 't', '2026-10-30 10:00:00');",
-        ).await.unwrap();
-        assert!(repo.marcar_finalizada("tarea", "t").await.unwrap());
+    async fn finalizar_una_tarea_que_no_es_tuya_se_rechaza_y_dice_que_hacer() {
+        let (_db, repo) = preparar().await;
+        let e = repo.marcar_finalizada("tarea", "t", "u").await.unwrap_err();
+        assert!(matches!(&e, AppError::NotFound(m) if m == MSG_TAREA_NO_ASIGNADA), "{e:?}");
+        // RI-28-AUD: la de otro que no existe, el mismo not_found, pero sin «a ti»: quien la finaliza
+        // no es el asignado.
+        let e = repo.finalizar_asignacion("tarea", "t", "u").await.unwrap_err();
+        assert!(matches!(&e, AppError::NotFound(m) if m == MSG_ASIGNACION_NO_EXISTE), "{e:?}");
+        assert_eq!(MSG_ASIGNACION_NO_EXISTE, "Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.");
+    }
+
+    /// RI-28-AUD: la propia queda firmada por el usuario de la sesión; finalizarla otra vez se
+    /// rechaza con la frase del worker y no reescribe quién la finalizó. En los asignados no sale
+    /// «por X»: la finalizó el propio asignado.
+    #[tokio::test]
+    async fn finalizar_la_tuya_la_marca_con_tu_usuario_y_una_vez() {
+        let (db, repo) = con_asignacion().await;
+        assert!(repo.marcar_finalizada("tarea", "t", "u").await.unwrap());
+        assert_eq!(finalizada_por(&db).await.as_deref(), Some("u"));
+
+        let e = repo.marcar_finalizada("tarea", "t", "u").await.unwrap_err();
+        assert!(es_ya_finalizada(&e), "{e:?}");
+        let e = repo.finalizar_asignacion("tarea", "t", "jefe").await.unwrap_err();
+        assert!(es_ya_finalizada(&e), "{e:?}");
+        assert_eq!(finalizada_por(&db).await.as_deref(), Some("u"), "no se reescribe");
+
+        let asignados = repo.get_tarea_asignados("tarea").await.unwrap();
+        assert_eq!(asignados[0].estado, "FINALIZADA");
+        assert_eq!(asignados[0].finalizada_por_nombre, None);
+    }
+
+    /// RI-28-AUD: quien gestiona finaliza la de otro: queda su usuario, los asignados enseñan su
+    /// nombre, y el asignado ya no puede finalizarla encima.
+    #[tokio::test]
+    async fn finalizar_la_de_otro_la_firma_quien_la_finaliza() {
+        let (db, repo) = con_asignacion().await;
+        assert!(repo.finalizar_asignacion("tarea", "t", "jefe").await.unwrap());
+        assert_eq!(finalizada_por(&db).await.as_deref(), Some("jefe"));
+
+        let asignados = repo.get_tarea_asignados("tarea").await.unwrap();
+        assert_eq!(asignados[0].estado, "FINALIZADA");
+        assert!(asignados[0].finalizada_at.is_some());
+        assert_eq!(asignados[0].finalizada_por_nombre.as_deref(), Some("Pedro Ruiz"));
+
+        let e = repo.marcar_finalizada("tarea", "t", "u").await.unwrap_err();
+        assert!(es_ya_finalizada(&e), "{e:?}");
+        assert_eq!(finalizada_por(&db).await.as_deref(), Some("jefe"), "no se reescribe");
+    }
+
+    /// RI-28-AUD: sin apellido, el nombre solo (sin espacio colgando).
+    #[tokio::test]
+    async fn el_nombre_de_quien_la_finaliza_sin_apellido() {
+        let (db, repo) = con_asignacion().await;
+        db.write().await.raw().execute_batch("UPDATE Usuarios SET Apellido = NULL WHERE ID_Usuario = 'jefe';").await.unwrap();
+        repo.finalizar_asignacion("tarea", "t", "jefe").await.unwrap();
+        let asignados = repo.get_tarea_asignados("tarea").await.unwrap();
+        assert_eq!(asignados[0].finalizada_por_nombre.as_deref(), Some("Pedro"));
     }
 }
 

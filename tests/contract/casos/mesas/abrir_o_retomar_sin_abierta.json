@@ -1,9 +1,10 @@
 {
-  "descripcion": "Abrir o retomar la mesa sin comanda abierta (la de antes esta cobrada): se abre una nueva con el trabajador y la reserva que llegan. ID_Comanda generado (asimetrico) y Fecha_Hora_Apertura (now) fuera del snapshot.",
+  "descripcion": "Abrir o retomar la mesa sin comanda abierta (la de antes esta cobrada): se abre una nueva con el trabajador y la reserva que llegan. ID_Comanda generado (asimetrico) y Fecha_Hora_Apertura (now) fuera del snapshot. RI-28-AUD: la nueva la firma el usuario de la sesion (user-2, que la abre para el trabajador de user-1), no el trabajador; la cobrada no se toca.",
   "comando": "mesas.abrir_o_retomar",
   "seed": [
     "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
     "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-2', 'rol-1', 'u2@x.com', 'h', 'Dos');",
     "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-1', 'user-1');",
     "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
     "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 0, 0, 'rect', 80, 80);",
@@ -13,9 +14,10 @@
   "entrada": {
     "id_mesa": "mesa-1",
     "id_trabajador_o_usuario": "user-1",
-    "id_reserva": "res-1"
+    "id_reserva": "res-1",
+    "id_usuario_actor": "user-2"
   },
   "snapshot": {
-    "Comandas": "SELECT ID_Mesa, ID_Trabajador, ID_Reserva, Estado, Total_Comanda FROM Comandas"
+    "Comandas": "SELECT ID_Mesa, ID_Trabajador, ID_Reserva, Estado, Total_Comanda, Abierta_Por FROM Comandas"
   }
 }

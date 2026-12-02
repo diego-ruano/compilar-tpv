@@ -15,8 +15,11 @@ local del PDF de cada factura completa (`_Facturas_Pdf`, [abajo](#el-andamiaje-l
 y el índice con el que se buscan. En la `0001` están también las horas que dura el enlace para
 trabajar de una Handy (`Business_Settings.Horas_Enlace_Handy`, de 1 a 720, 8 por defecto) y quién
 abrió cada comanda, añadió cada línea y finalizó cada tarea (`Comandas.Abierta_Por`,
-`Detalle_Comanda.Anadida_Por`, `Tarea_Asignaciones.Finalizada_Por`: el ID de usuario, con su FK a
-`Usuarios` `ON DELETE SET NULL`; RI-28-AUD).
+`Detalle_Comanda.Anadida_Por`, `Tarea_Asignaciones.Finalizada_Por`: el ID de usuario; RI-28-AUD).
+Van sin FK a `Usuarios`, como `ID_Usuario_Cocinero`: si un lado borra a un usuario mientras el otro,
+sin red, escribe una autoría suya, la fila tiene que entrar al replicar, y con ella el cobro que
+cuelga de la línea. Quien tiene autorías en un lado no se borra allí (se archiva); la de la carrera
+se queda como un ID sin nombre.
 (La base central del worker es otra base, con sus propias migraciones: [abajo](#la-base-central).)
 
 | Pieza | Archivo | Rol |

@@ -1,0 +1,27 @@
+{
+  "descripcion": "RI-28-AUD: el estado por trabajador de una tarea dice quien la finalizo SOLO cuando no fue el propio asignado (Finalizada_Por_Nombre: Nombre y Apellido, o solo el Nombre si no tiene apellido). Ana sigue pendiente; a Beto se la finalizo la encargada (Carla Ruiz); Dani se la finalizo el mismo (NULL); a Eva se la finalizo Beto, sin apellido; y la de Fran esta finalizada sin autor (de antes de la autoria, NULL).",
+  "lectura": "tareas.asignados",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-lect', 'RolLecturaContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Apellido) VALUES ('user-ana', 'rol-lect', 'ana@bar.com', 'h', 'Ana', 'Gomez');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-beto', 'rol-lect', 'beto@bar.com', 'h', 'Beto');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Apellido) VALUES ('user-carla', 'rol-lect', 'carla@bar.com', 'h', 'Carla', 'Ruiz');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Apellido) VALUES ('user-dani', 'rol-lect', 'dani@bar.com', 'h', 'Dani', 'Lopez');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Apellido) VALUES ('user-eva', 'rol-lect', 'eva@bar.com', 'h', 'Eva', 'Mora');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-fran', 'rol-lect', 'fran@bar.com', 'h', 'Fran');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario, Puesto) VALUES ('trab-ana', 'user-ana', 'Camarera');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario, Puesto) VALUES ('trab-beto', 'user-beto', 'Cocinero');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario, Puesto) VALUES ('trab-dani', 'user-dani', 'Camarero');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario, Puesto) VALUES ('trab-eva', 'user-eva', 'Barra');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario, Puesto) VALUES ('trab-fran', 'user-fran', 'Office');",
+    "INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-1', 'Limpiar camara', '2026-05-01 09:00:00');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado) VALUES ('tarea-1', 'trab-ana', '2026-05-01 10:00:00', 'PENDIENTE');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) VALUES ('tarea-1', 'trab-beto', '2026-05-01 10:00:00', 'FINALIZADA', '2026-05-02 18:00:00', 'user-carla');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) VALUES ('tarea-1', 'trab-dani', '2026-05-01 10:00:00', 'FINALIZADA', '2026-05-02 19:00:00', 'user-dani');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) VALUES ('tarea-1', 'trab-eva', '2026-05-01 10:00:00', 'FINALIZADA', '2026-05-02 20:00:00', 'user-beto');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At) VALUES ('tarea-1', 'trab-fran', '2026-05-01 10:00:00', 'FINALIZADA', '2026-05-02 21:00:00');"
+  ],
+  "entrada": {
+    "id_tarea": "tarea-1"
+  }
+}

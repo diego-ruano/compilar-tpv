@@ -105,9 +105,10 @@ mesasRoutes.post("/comandas", conPermiso("servicio.vender"), cuerpo(S.abrirComan
 		// MESA-10: sin autoenlace de reserva; si no viene explicita, ID_Reserva queda null.
 		return { idTrabajador, idReserva: datos.id_reserva ?? null };
 	});
+	// RI-28-AUD: quien la abre, el usuario de la sesión (`Abierta_Por`).
 	const row = await apply(
 		c,
-		cmd.abrirComanda(datos, resolved.idTrabajador, resolved.idReserva),
+		cmd.abrirComanda(datos, resolved.idTrabajador, resolved.idReserva, actor(c).idUsuario),
 	);
 	return c.json(row);
 });
@@ -116,7 +117,8 @@ mesasRoutes.post("/comandas", conPermiso("servicio.vender"), cuerpo(S.abrirComan
 // trabajador si le faltaba) y sus líneas. Espejo de `abrir_o_retomar_comanda` en la Main.
 mesasRoutes.post("/comandas/abrir-o-retomar", conPermiso("servicio.vender"), cuerpo(S.abrirComandaSchema), async (c) => {
 	const datos = conQuienEscribe(c, c.req.valid("json"));
-	const comando = await tenantQuery(c, (db) => planAbrirORetomar(db, datos));
+	// RI-28-AUD: si la abre, `Abierta_Por` es el usuario de la sesión.
+	const comando = await tenantQuery(c, (db) => planAbrirORetomar(db, datos, actor(c).idUsuario));
 	if (comando) await apply(c, comando);
 	return c.json(await tenantQuery(c, (db) => q.comandaConLineas(db, datos.id_mesa)));
 });
@@ -164,6 +166,8 @@ mesasRoutes.post("/lineas", conPermiso("servicio.vender"), cuerpo(S.addLineaSche
 			datos.ivaPercent,
 			datos.nombre,
 			datos.precio,
+			// RI-28-AUD: quien la añade, el usuario de la sesión (`Anadida_Por`).
+			actor(c).idUsuario,
 		),
 	);
 	const lineas = await tenantQuery(c, (db) =>

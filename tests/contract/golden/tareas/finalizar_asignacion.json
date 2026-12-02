@@ -1,0 +1,18 @@
+{
+  "Tarea_Asignaciones": [
+    {
+      "Con_Fecha": 1,
+      "Estado": "FINALIZADA",
+      "Finalizada_Por": "user-enc",
+      "ID_Tarea": "tarea-1",
+      "ID_Trabajador": "trab-1"
+    },
+    {
+      "Con_Fecha": 0,
+      "Estado": "PENDIENTE",
+      "Finalizada_Por": null,
+      "ID_Tarea": "tarea-1",
+      "ID_Trabajador": "trab-2"
+    }
+  ]
+}

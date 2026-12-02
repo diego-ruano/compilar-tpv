@@ -1,0 +1,11 @@
+{
+  "Tarea_Asignaciones": [
+    {
+      "Estado": "FINALIZADA",
+      "Finalizada_At": "2026-01-02 10:00:00",
+      "Finalizada_Por": "user-1",
+      "ID_Tarea": "tarea-1",
+      "ID_Trabajador": "trab-1"
+    }
+  ]
+}

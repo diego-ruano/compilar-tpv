@@ -2239,6 +2239,8 @@ pub fn command_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::tareas::tareas_vaciar_papelera,
             commands::tareas::tareas_get_mis_tareas,
             commands::tareas::tareas_marcar_tarea_finalizada,
+            // RI-28-AUD: la asignación de otro, con `tareas.gestionar`.
+            commands::tareas::tareas_finalizar_asignacion,
             // trabajadores
             commands::trabajadores::trabajadores_get_roles,
             commands::trabajadores::trabajadores_get_all,
@@ -3742,12 +3744,29 @@ mod tests_exenciones_del_gate {
         }
     }
 
+    /// RI-28-AUD: finalizar la asignación de otro pide `tareas.gestionar` antes de tocar el
+    /// repositorio y está registrado; la propia sigue con `tareas.propias`.
+    #[test]
+    fn finalizar_la_de_otro_pide_gestionar_las_tareas() {
+        let fuente = include_str!("commands/tareas.rs");
+        let cuerpo = |comando: &str| {
+            fuente.split(&format!("pub async fn {comando}(")).nth(1).unwrap().split("#[tauri::command]").next().unwrap().to_string()
+        };
+        let otra = cuerpo("tareas_finalizar_asignacion");
+        let gate = otra.find(r#"state.exigir_permiso("tareas.gestionar").await?"#).expect("con el permiso de gestionar las tareas");
+        assert!(gate < otra.find("tareas_repo").unwrap(), "antes de tocar nada");
+        assert!(cuerpo("tareas_marcar_tarea_finalizada").contains(r#"state.exigir_permiso("tareas.propias").await?"#));
+        let registro = include_str!("lib.rs").split("collect_commands!").nth(1).unwrap().split("])").next().unwrap();
+        assert!(registro.contains("commands::tareas::tareas_finalizar_asignacion"), "registrado");
+    }
+
     #[test]
     fn atribuciones_de_servicio_salen_de_la_sesion() {
         for (fuente, comandos) in [
             (include_str!("commands/mesas.rs"), vec!["abrir_comanda", "mesas_abrir_o_retomar", "add_linea_comanda", "comanda_set_trabajador_if_null", "kitchen_set_line_state"]),
-            (include_str!("commands/tareas.rs"), vec!["tareas_marcar_tarea_finalizada"]),
-            (include_str!("commands/venta_rapida.rs"), vec!["vr_create_comanda_barra"]),
+            // RI-28-AUD: quien finaliza la de otro y quien añade una línea de barra, también.
+            (include_str!("commands/tareas.rs"), vec!["tareas_marcar_tarea_finalizada", "tareas_finalizar_asignacion"]),
+            (include_str!("commands/venta_rapida.rs"), vec!["vr_create_comanda_barra", "vr_add_linea_comanda"]),
             (include_str!("commands/inventario.rs"), vec!["inventario_upsert_producto", "inventario_create_lote", "inventario_ajustar_lote", "inventario_ajustar_stock_suelto"]),
             // AUD-26: qué se ve, en nombre de quién se marca leído y sobre qué actúa la papelera.
             (include_str!("commands/notificaciones.rs"), vec!["notificaciones_listar", "notificaciones_no_leidas", "notificaciones_marcar_leida", "notificaciones_marcar_todas_leidas", "notificaciones_descartar", "notificaciones_papelera", "notificaciones_restaurar", "notificaciones_eliminar"]),

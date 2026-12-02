@@ -1,13 +1,17 @@
 {
-  "descripcion": "Crea una comanda de barra (Canal='BARRA', Estado='Abierta'). El ID_Comanda es asimétrico (Rust lo genera; el worker usa el del cliente) → se excluye del snapshot, igual que Fecha_Hora_Apertura (now). Se compara el resto del efecto.",
+  "descripcion": "Crea una comanda de barra (Canal='BARRA', Estado='Abierta'). El ID_Comanda es asimétrico (Rust lo genera; el worker usa el del cliente) → se excluye del snapshot, igual que Fecha_Hora_Apertura (now). Se compara el resto del efecto. RI-28-AUD: Abierta_Por es el usuario de la sesión (`id_usuario_actor`).",
   "comando": "venta_rapida.create_comanda_barra",
-  "seed": [],
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');"
+  ],
   "entrada": {
     "id_comanda": "comanda-1",
     "id_trabajador": null,
-    "get_or_create": false
+    "get_or_create": false,
+    "id_usuario_actor": "user-1"
   },
   "snapshot": {
-    "Comandas": "SELECT Canal, Estado, Total_Comanda, ID_Mesa, ID_Trabajador FROM Comandas"
+    "Comandas": "SELECT Canal, Estado, Total_Comanda, ID_Mesa, ID_Trabajador, Abierta_Por FROM Comandas"
   }
 }

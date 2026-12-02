@@ -11,13 +11,13 @@ import { describe, expect, it } from "vitest";
 import { crearEsquemaTenant } from "./helpers/esquemaTenant";
 import { enElHub } from "./helpers/hub";
 import { MENSAJES } from "../src/lib/errorCodes";
-import { marcarFinalizada } from "../src/domains/tareas/tareas.commands";
+import { finalizarAsignacion, marcarFinalizada } from "../src/domains/tareas/tareas.commands";
 
 const ADMIN = "00000000-0000-7000-8000-000000000001";
 
 /** ¿Deja la guarda de `marcarFinalizada` que `idTrabajador` finalice `idTarea`? */
 function laGuardaDeja(sql: any, idTarea: string, idTrabajador: string): boolean {
-	const guarda = (marcarFinalizada(idTarea, { id_trabajador: idTrabajador }).command as any).payload.steps.find(
+	const guarda = (marcarFinalizada(idTarea, { id_trabajador: idTrabajador }, null).command as any).payload.steps.find(
 		(p: any) => p.kind === "guard" && p.error === "tarea_no_asignada",
 	);
 	expect(guarda?.status).toBe(404);
@@ -50,5 +50,17 @@ describe("finalizar una tarea exige tenerla asignada", () => {
 	it("el rechazo dice lo mismo que la Main", () => {
 		// El texto de `MSG_TAREA_NO_ASIGNADA` en `crates/tpv-infra-sqlite/src/tareas.rs`.
 		expect(MENSAJES.tarea_no_asignada).toBe("Esa tarea ya no está asignada a ti. Actualiza la lista.");
+		// RI-28-AUD: el de `MSG_TAREA_YA_FINALIZADA`.
+		expect(MENSAJES.tarea_ya_finalizada).toBe("Esa tarea ya está finalizada.");
+		// RI-28-AUD: el de `MSG_ASIGNACION_NO_EXISTE`, la de otro (no «a ti»).
+		expect(MENSAJES.asignacion_no_existe).toBe("Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.");
+	});
+
+	// RI-28-AUD (revisión): quien finaliza la de otro no es el asignado; su guarda de existencia no le
+	// dice «asignada a ti». La propia sigue con `tarea_no_asignada`.
+	it("la guarda de existencia de la de otro tiene su propio texto; la propia, el de siempre", () => {
+		const guarda = (cmd: any) => cmd.command.payload.steps.find((p: any) => p.kind === "guard" && p.status === 404);
+		expect(guarda(marcarFinalizada("t", { id_trabajador: "a" }, null)).error).toBe("tarea_no_asignada");
+		expect(guarda(finalizarAsignacion("t", { id_trabajador: "a" }, null)).error).toBe("asignacion_no_existe");
 	});
 });

@@ -310,6 +310,8 @@ lecturas_de_contrato! {
     tareas__papelera,
     tareas__por_id,
     tareas__asignados,
+    // RI-28-AUD: quien la finalizó, sólo si no fue el propio asignado.
+    tareas__asignados_finalizada_por,
     trabajadores__asignaciones_semana,
     trabajadores__asignaciones_semana_con_predeterminado,
     trabajadores__asignaciones_semana_con_libre,

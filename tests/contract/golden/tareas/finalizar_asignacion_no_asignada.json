@@ -1,0 +1,11 @@
+{
+  "Tarea_Asignaciones": [
+    {
+      "Estado": "PENDIENTE",
+      "Finalizada_At": null,
+      "Finalizada_Por": null,
+      "ID_Tarea": "tarea-1",
+      "ID_Trabajador": "trab-2"
+    }
+  ]
+}

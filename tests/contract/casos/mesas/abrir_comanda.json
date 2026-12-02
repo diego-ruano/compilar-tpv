@@ -1,14 +1,17 @@
 {
-  "descripcion": "Abre una comanda de mesa (si no hay ya una abierta para esa mesa). ID_Comanda generado (asimétrico) → excluido; Fecha_Hora_Apertura (now) → excluida. Sin trabajador ni reserva.",
+  "descripcion": "Abre una comanda de mesa (si no hay ya una abierta para esa mesa). ID_Comanda generado (asimétrico) → excluido; Fecha_Hora_Apertura (now) → excluida. Sin trabajador ni reserva. RI-28-AUD: Abierta_Por es el usuario de la sesión (`id_usuario_actor`, que aquí hace de sesión), sólo en el INSERT.",
   "comando": "mesas.abrir_comanda",
   "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
     "INSERT INTO Zonas (ID_Zona, Nombre_Zona) VALUES ('zona-1', 'Salon');",
     "INSERT INTO Mesas (ID_Mesa, ID_Zona, Numero_Mesa, Capacidad, Ubicacion_X, Ubicacion_Y, Shape, Width, Height) VALUES ('mesa-1', 'zona-1', '1', 4, 0, 0, 'rect', 80, 80);"
   ],
   "entrada": {
-    "id_mesa": "mesa-1"
+    "id_mesa": "mesa-1",
+    "id_usuario_actor": "user-1"
   },
   "snapshot": {
-    "Comandas": "SELECT ID_Mesa, Estado, Total_Comanda, ID_Trabajador, ID_Reserva FROM Comandas"
+    "Comandas": "SELECT ID_Mesa, Estado, Total_Comanda, ID_Trabajador, ID_Reserva, Abierta_Por FROM Comandas"
   }
 }

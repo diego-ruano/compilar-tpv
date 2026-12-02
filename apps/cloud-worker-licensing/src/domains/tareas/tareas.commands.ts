@@ -9,6 +9,7 @@ import { recortar } from "../../lib/texto";
 import type { ApplyCommand } from "../../lib/hub";
 import type {
 	CreateTareaInput,
+	FinalizarAsignacionInput,
 	FinalizarTareaInput,
 	SetAsignacionesTareaInput,
 	UpdateTareaInput,
@@ -249,9 +250,67 @@ export function vaciarPapelera(): BuiltCommand {
 	};
 }
 
+/**
+ * RI-28-AUD: los pasos de finalizar la asignación de `idTrabajador` a `idTarea`, firmada por
+ * `finalizadaPor` (el ID de USUARIO de la sesión, `actor(c).idUsuario`). Lo mismo para la propia y
+ * para la de otro (`tareas.gestionar`):
+ *
+ *   · SEC-SESION (SYNC-30): que la asignación exista se mira dentro del lote, no leyendo antes: entre
+ *     la lectura y el lote pueden quitársela. Si no, 404 con `sinAsignacion`: la propia,
+ *     `tarea_no_asignada` («…asignada a ti…», `MSG_TAREA_NO_ASIGNADA` en la Main); la de otro,
+ *     `asignacion_no_existe` («…asignada a ese trabajador…», `MSG_ASIGNACION_NO_EXISTE`), porque
+ *     quien la finaliza no es el asignado;
+ *   · que siga pendiente, también: una ya finalizada es `tarea_ya_finalizada` (409, «Esa tarea ya está
+ *     finalizada.», el mismo texto que la Main) y no se vuelve a firmar;
+ *   · y la sentencia lleva `AND Estado = 'PENDIENTE'`: la Main la aplica con sus datos, y si allí ya
+ *     estaba finalizada, `Finalizada_Por` no cambia (inmutable en el SQL, no sólo en la guarda).
+ *
+ * Las guardas no se replican.
+ */
+function pasosFinalizar(
+	idTarea: string,
+	idTrabajador: string,
+	finalizadaPor: string | null,
+	// Un objeto con `error:` para que el barrido de `mensajesDeError.test.ts` vea los dos identificadores.
+	sinAsignacion: { error: "tarea_no_asignada" | "asignacion_no_existe" },
+): any[] {
+	return [
+		{
+			kind: "guard",
+			sql: "SELECT EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Tarea = ?1 AND ID_Trabajador = ?2);",
+			args: [idTarea, idTrabajador],
+			error: sinAsignacion.error,
+			status: 404,
+		},
+		{
+			kind: "guard",
+			sql: "SELECT EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Tarea = ?1 AND ID_Trabajador = ?2 AND Estado = 'PENDIENTE');",
+			args: [idTarea, idTrabajador],
+			error: "tarea_ya_finalizada",
+			status: 409,
+		},
+		{
+			kind: "execute",
+			sql: `
+				UPDATE Tarea_Asignaciones
+				SET
+					Estado = 'FINALIZADA',
+					Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime')),
+					Finalizada_Por = ?3
+				WHERE ID_Tarea = ?1
+					AND ID_Trabajador = ?2
+					AND Estado = 'PENDIENTE';
+			`,
+			args: [idTarea, idTrabajador, finalizadaPor],
+		},
+	];
+}
+
+/** Finalizar la propia: `input.id_trabajador` es el de la sesión (la ruta lo pone, no el cuerpo). */
 export function marcarFinalizada(
 	idTarea: string,
 	input: FinalizarTareaInput,
+	finalizadaPor: string | null,
 ): BuiltCommand {
 	const cloudPayload = {
 		id_tarea: idTarea,
@@ -263,30 +322,34 @@ export function marcarFinalizada(
 		command: {
 			type: "tenantDb.transaction",
 			payload: {
-				steps: [
-					{
-						// SEC-SESION (SYNC-30): que la tarea esté asignada a quien la finaliza se mira dentro
-						// del lote, no leyendo antes: entre la lectura y el lote pueden quitársela. Si no la
-						// tiene, `tarea_no_asignada`, como la Main (`MSG_TAREA_NO_ASIGNADA`). No se replica.
-						kind: "guard",
-						sql: "SELECT EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Tarea = ?1 AND ID_Trabajador = ?2);",
-						args: [cloudPayload.id_tarea, cloudPayload.id_trabajador],
-						error: "tarea_no_asignada",
-						status: 404,
-					},
-					{
-						kind: "execute",
-						sql: `
-							UPDATE Tarea_Asignaciones
-							SET
-								Estado = 'FINALIZADA',
-								Finalizada_At = COALESCE(Finalizada_At, datetime('now','localtime'))
-							WHERE ID_Tarea = ?1
-								AND ID_Trabajador = ?2;
-						`,
-						args: [cloudPayload.id_tarea, cloudPayload.id_trabajador],
-					},
-				],
+				steps: pasosFinalizar(cloudPayload.id_tarea, cloudPayload.id_trabajador, finalizadaPor, { error: "tarea_no_asignada" }),
+			},
+		},
+		cloudPayload,
+	};
+}
+
+/**
+ * RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro. `input.id_trabajador`
+ * es el DESTINATARIO (de quién es la asignación); quien la finaliza, `finalizadaPor`, sale de la
+ * sesión. Espejo de `tareas_finalizar_asignacion` en la Main.
+ */
+export function finalizarAsignacion(
+	idTarea: string,
+	input: FinalizarAsignacionInput,
+	finalizadaPor: string | null,
+): BuiltCommand {
+	const cloudPayload = {
+		id_tarea: idTarea,
+		id_trabajador: input.id_trabajador,
+	};
+
+	return {
+		commandName: "tareas_finalizar_asignacion",
+		command: {
+			type: "tenantDb.transaction",
+			payload: {
+				steps: pasosFinalizar(cloudPayload.id_tarea, cloudPayload.id_trabajador, finalizadaPor, { error: "asignacion_no_existe" }),
 			},
 		},
 		cloudPayload,

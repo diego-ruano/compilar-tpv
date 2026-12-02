@@ -38,12 +38,15 @@ pub trait MesasRepository: Send + Sync {
     /// INC-20261030-007: la reserva pasa a la comanda abierta si no tiene ninguna.
     async fn comanda_set_reserva_if_null(&self, id_comanda: &str, id_reserva: &str) -> AppResult<bool>;
     async fn get_lineas_comanda(&self, id_comanda: &str) -> AppResult<Vec<MesaLineaComandaRow>>;
+    /// `anadida_por`: RI-28-AUD, el ID de usuario de la sesión, para `Detalle_Comanda.Anadida_Por`
+    /// (sólo en el `INSERT`). En la Handy no viaja: lo pone la nube desde la sesión personal.
     async fn add_linea_comanda(
         &self,
         id_comanda: &str,
         id_producto: &str,
         cantidad: f64,
         id_trab_o_usuario: Option<String>,
+        anadida_por: Option<String>,
     ) -> AppResult<Vec<MesaLineaComandaRow>>;
 
     /* Meta + catálogo */

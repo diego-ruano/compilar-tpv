@@ -331,10 +331,16 @@ function stripPrefix(raw: string, prefix: string): string {
 	return s.startsWith(prefix) ? recortar(s.slice(prefix.length)) : s;
 }
 
+/**
+ * RI-28-AUD: `abiertaPor` es el ID de USUARIO de quien abre la comanda (`actor(c).idUsuario`), y va
+ * sólo en el INSERT: no cambia aunque cambie el responsable (`ID_Trabajador`). La Main recibe la
+ * sentencia con el literal y lo guarda tal cual.
+ */
 export function abrirComanda(
 	input: AbrirComandaInput,
 	idTrabajador: string | null,
 	idReserva: string | null,
+	abiertaPor: string | null,
 ): BuiltCommand {
 	const bareIdMesa = stripPrefix(input.id_mesa, "db-mesa-");
 	return {
@@ -359,14 +365,15 @@ export function abrirComanda(
 								ID_Reserva,
 								Fecha_Hora_Apertura,
 								Total_Comanda,
-								Estado
+								Estado,
+								Abierta_Por
 							)
-							SELECT ?1, ?2, ?3, ?4, datetime('now','localtime'), 0, 'Abierta'
+							SELECT ?1, ?2, ?3, ?4, datetime('now','localtime'), 0, 'Abierta', ?5
 							WHERE NOT EXISTS (
 								SELECT 1 FROM Comandas WHERE ID_Mesa = ?2 AND Estado = 'Abierta'
 							);
 						`,
-						args: [REF_ID_COMANDA, bareIdMesa, idTrabajador, idReserva],
+						args: [REF_ID_COMANDA, bareIdMesa, idTrabajador, idReserva, abiertaPor],
 					},
 					{
 						kind: "row",
@@ -451,6 +458,8 @@ export function addLinea(
 	ivaPercent: number | null,
 	nombreProducto: string | null,
 	precio: Dinero,
+	// RI-28-AUD: el ID de USUARIO de quien añade la línea (`actor(c).idUsuario`); sólo en el INSERT.
+	anadidaPor: string | null,
 ): BuiltCommand {
 	// SYNC-30: el producto en la carta y la comanda abierta (CAJ-INC-02: y que exista), mirados
 	// dentro del lote.
@@ -502,9 +511,10 @@ export function addLinea(
 				Precio_Unitario,
 				Estado_Cocina,
 				IVA_Percent,
-				Nombre_Producto
+				Nombre_Producto,
+				Anadida_Por
 			)
-			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
 			WHERE EXISTS (SELECT 1 FROM Comandas WHERE ID_Comanda = ?2 AND Estado = 'Abierta');
 		`,
 		args: [
@@ -516,6 +526,7 @@ export function addLinea(
 			estadoCocina,
 			ivaPercent,
 			nombreProducto,
+			anadidaPor,
 		],
 	});
 

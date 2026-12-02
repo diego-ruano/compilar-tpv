@@ -10,6 +10,7 @@ import { recortar } from "../../lib/texto";
 import type { Assert, SameKeys } from "../../lib/typeGuards";
 import type {
 	CreateTareaInput as ContractCreateTareaInput,
+	FinalizarAsignacionInput as ContractFinalizarAsignacionInput,
 	FinalizarTareaInput as ContractFinalizarTareaInput,
 	SetAsignacionesTareaInput as ContractSetAsignacionesTareaInput,
 	UpdateTareaInput as ContractUpdateTareaInput,
@@ -60,6 +61,17 @@ export const finalizarTareaSchema = z.object({
 	id_trabajador: z.unknown().optional(), // SEC-SESION: lo pone la sesión
 });
 
+/**
+ * RI-28-AUD: finalizar la asignación de otro (`tareas.gestionar`). `id_trabajador` es el DESTINATARIO,
+ * de quién es la asignación; quien la finaliza sale de la sesión, nunca del cuerpo. Mismo texto que la
+ * Main si falta. Sólo un texto: un `null`, un número o la clave ausente no los deserializa la Main
+ * (`FinalizarAsignacionInput.id_trabajador: String`), y con `z.coerce` llegaban a la guarda como
+ * "null", "5" o "undefined" (RI-28-AUD, revisión).
+ */
+export const finalizarAsignacionSchema = z.object({
+	id_trabajador: z.string({ message: "Falta el trabajador." }).overwrite(recortar).min(1, "Falta el trabajador."),
+});
+
 type NullableTareaFields = "descripcion" | "fecha_limite";
 
 export type CreateTareaInput = Omit<
@@ -83,6 +95,9 @@ export type SetAsignacionesTareaInput = Omit<
 
 export type FinalizarTareaInput = Omit<ContractFinalizarTareaInput, "id_tarea">;
 
+/** RI-28-AUD: la tarea va en el camino; el cuerpo, sólo el destinatario. */
+export type FinalizarAsignacionInput = Omit<ContractFinalizarAsignacionInput, "id_tarea">;
+
 // ── Drift-guard con los DTOs de Rust (ARCH-03) ───────────────────────────────
 // Una línea por schema: comprueba en LAS DOS DIRECCIONES que las claves del zod y
 // las del DTO coinciden. Si en Rust se añade, quita o renombra un campo, este módulo
@@ -91,3 +106,4 @@ type _GCreateTarea = Assert<SameKeys<z.infer<typeof createTareaSchema>, CreateTa
 type _GUpdateTarea = Assert<SameKeys<z.infer<typeof updateTareaSchema>, UpdateTareaInput>>;
 type _GSetAsignacionesTarea = Assert<SameKeys<z.infer<typeof setAsignacionesTareaSchema>, SetAsignacionesTareaInput>>;
 type _GFinalizarTarea = Assert<SameKeys<z.infer<typeof finalizarTareaSchema>, FinalizarTareaInput>>;
+type _GFinalizarAsignacion = Assert<SameKeys<z.infer<typeof finalizarAsignacionSchema>, FinalizarAsignacionInput>>;

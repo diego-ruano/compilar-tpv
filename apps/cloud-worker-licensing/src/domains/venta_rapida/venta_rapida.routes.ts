@@ -106,7 +106,7 @@ ventaRapidaRoutes.post("/index-rows", conPermiso("servicio.vender"), cuerpo(S.id
 ventaRapidaRoutes.post("/comandas/barra", conPermiso("servicio.vender"), cuerpo(S.createComandaBarraSchema), async (c) => {
 	// SEC-SESION: el ticket lo abre la persona de la sesión, con su ficha de trabajador (la que pone la
 	// Main, `commands/venta_rapida.rs`), y la ruta la resuelve igual que antes.
-	const { idTrabajador } = actor(c);
+	const { idTrabajador, idUsuario } = actor(c);
 	const datos = { ...c.req.valid("json"), id_trabajador: idTrabajador };
 
 	if (datos.get_or_create) {
@@ -119,7 +119,8 @@ ventaRapidaRoutes.post("/comandas/barra", conPermiso("servicio.vender"), cuerpo(
 	const idTrab = await tenantQuery(c, (db) =>
 		q.resolveTrabajadorId(db, datos.id_trabajador),
 	);
-	const id = await apply(c, cmd.createComandaBarra(datos, idTrab));
+	// RI-28-AUD: quien lo abre, el usuario de la sesión (`Abierta_Por`).
+	const id = await apply(c, cmd.createComandaBarra(datos, idTrab, idUsuario));
 	return c.json({ ok: true, id_comanda: id });
 });
 
@@ -133,7 +134,8 @@ ventaRapidaRoutes.post("/lineas", conPermiso("servicio.vender"), cuerpo(S.addLin
 	const datos = await tenantQuery(c, (db) =>
 		mesasQ.datosDeLinea(db, entrada.id_producto),
 	);
-	const id = await apply(c, cmd.addLinea(entrada, datos.ivaPercent, datos.nombre, datos.precio));
+	// RI-28-AUD: quien la añade, el usuario de la sesión (`Anadida_Por`, y `Abierta_Por` si recrea el ticket).
+	const id = await apply(c, cmd.addLinea(entrada, datos.ivaPercent, datos.nombre, datos.precio, actor(c).idUsuario));
 	return c.json({ ok: true, id_detalle: id, precio_unitario: datos.precio });
 });
 

@@ -81,17 +81,19 @@ const abierta = (trabajador: string | null) =>
 describe("lo que se escribe al abrir o retomar la mesa", () => {
 	it("sin comanda abierta, la abre con el trabajador y la devuelve sin líneas", async () => {
 		await conMesa("abre", [], async (db, sql, hub) => {
-			const plan = await planAbrirORetomar(db, datos("user-1"));
+			const plan = await planAbrirORetomar(db, datos("user-1"), "user-1");
 			expect(plan?.commandName).toBe("abrir_comanda");
 			aplicar(hub, sql, plan);
 			const out = await comandaConLineas(db, "mesa-1");
 			expect([out?.comanda.id_mesa, out?.comanda.id_trabajador, out?.lineas]).toEqual(["mesa-1", "trab-1", []]);
+			// RI-28-AUD: quien la abre, por su ID de usuario.
+			expect(sql.exec("SELECT Abierta_Por AS a FROM Comandas WHERE ID_Mesa = 'mesa-1';").toArray()).toEqual([{ a: "user-1" }]);
 		});
 	});
 
 	it("con una abierta sin trabajador ni líneas, se lo pone", async () => {
 		await conMesa("pone", [abierta(null)], async (db, sql, hub) => {
-			const plan = await planAbrirORetomar(db, datos("user-2"));
+			const plan = await planAbrirORetomar(db, datos("user-2"), "user-2");
 			expect(plan?.commandName).toBe("comanda_set_trabajador_if_null");
 			aplicar(hub, sql, plan);
 			expect((await comandaConLineas(db, "mesa-1"))?.comanda.id_trabajador).toBe("trab-2");
@@ -100,13 +102,13 @@ describe("lo que se escribe al abrir o retomar la mesa", () => {
 
 	it("con una que ya tiene trabajador, o que ya tiene líneas, no escribe nada", async () => {
 		await conMesa("con-trabajador", [abierta("trab-1")], async (db) => {
-			expect(await planAbrirORetomar(db, datos("user-2"))).toBeNull();
+			expect(await planAbrirORetomar(db, datos("user-2"), "user-2")).toBeNull();
 		});
 		await conMesa("con-lineas", [
 			abierta(null),
 			"INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, ID_Producto, Cantidad, Precio_Unitario) VALUES ('det-1', 'comanda-1', 'cana', 1, 200);",
 		], async (db) => {
-			expect(await planAbrirORetomar(db, datos("user-2"))).toBeNull();
+			expect(await planAbrirORetomar(db, datos("user-2"), "user-2")).toBeNull();
 			const out = await comandaConLineas(db, "mesa-1");
 			expect(out?.lineas.map((l) => l.ID_Detalle)).toEqual(["det-1"]);
 		});

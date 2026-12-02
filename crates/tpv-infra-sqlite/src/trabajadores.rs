@@ -131,16 +131,22 @@ async fn dejaria_sin_administrador<C: Reader>(
 /// caja y de stock, cierres y sus rectificaciones, aperturas del cajón, lo que preparó en cocina,
 /// las tareas que ya hizo y los turnos que ya pasaron (las horas del cuadrante). Lo que sólo es plan
 /// (turnos de hoy en adelante, el horario predeterminado, tareas pendientes) no cuenta.
+///
+/// RI-28-AUD: también las autorías, aunque sean en lo de otro: las comandas que abrió
+/// (`Comandas.Abierta_Por`), las líneas que añadió (`Detalle_Comanda.Anadida_Por`) y las tareas que
+/// finalizó, propias o ajenas (`Tarea_Asignaciones.Finalizada_Por`). Las tres apuntan al usuario
+/// con `ON DELETE SET NULL`: borrarlo las dejaría sin autor, así que quien sólo tiene eso se retira.
+/// El worker tiene la misma lista (`trabajadores.commands.ts`).
 const HISTORIA_DEL_TRABAJADOR: &str = "(EXISTS (SELECT 1 FROM Fichajes WHERE ID_Usuario = ?2) \
     OR EXISTS (SELECT 1 FROM Pagos WHERE ID_Usuario_Cobrador = ?2 OR Anulado_Por = ?2 OR ID_Trabajador_Cobrador = ?1) \
-    OR EXISTS (SELECT 1 FROM Comandas WHERE ID_Trabajador = ?1) \
+    OR EXISTS (SELECT 1 FROM Comandas WHERE ID_Trabajador = ?1 OR Abierta_Por = ?2) \
     OR EXISTS (SELECT 1 FROM Movimientos_Caja WHERE ID_Usuario = ?2 OR ID_Trabajador = ?1) \
     OR EXISTS (SELECT 1 FROM Movimientos_Stock WHERE ID_Usuario = ?2) \
     OR EXISTS (SELECT 1 FROM Cierres_Caja WHERE ID_Usuario = ?2 OR Reabierto_Por = ?2) \
     OR EXISTS (SELECT 1 FROM Cierre_Rectificaciones WHERE ID_Usuario = ?2) \
     OR EXISTS (SELECT 1 FROM Aperturas_Cajon WHERE ID_Usuario = ?2) \
-    OR EXISTS (SELECT 1 FROM Detalle_Comanda WHERE ID_Usuario_Cocinero = ?2) \
-    OR EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE ID_Trabajador = ?1 AND Estado <> 'PENDIENTE') \
+    OR EXISTS (SELECT 1 FROM Detalle_Comanda WHERE ID_Usuario_Cocinero = ?2 OR Anadida_Por = ?2) \
+    OR EXISTS (SELECT 1 FROM Tarea_Asignaciones WHERE (ID_Trabajador = ?1 AND Estado <> 'PENDIENTE') OR Finalizada_Por = ?2) \
     OR EXISTS (SELECT 1 FROM Asignacion_Turnos WHERE ID_Trabajador = ?1 AND Fecha < date('now','localtime')))";
 
 /// Eliminar a un trabajador: **se retira si tiene historia y se borra si no**, como un producto
@@ -1867,6 +1873,71 @@ mod tests_edicion {
         assert!(matches!(r, Err(AppError::NotFound(_))), "{r:?}");
         let r = repo.eliminar_trabajador(&pepe.id_trabajador).await;
         assert!(matches!(r, Err(AppError::NotFound(_))), "{r:?}");
+    }
+
+    /// RI-28-AUD (9.13): quien sólo tiene una autoría en lo de otro —una línea que añadió a la
+    /// comanda de Ana, una comanda que abrió para ella o la tarea de Ana que finalizó— se retira, no
+    /// se borra: borrarlo dejaría la autoría apuntando a un usuario que ya no existe (las tres columnas
+    /// van sin FK, para que una carrera entre los dos lados no bloquee la réplica).
+    #[tokio::test]
+    async fn una_autoria_en_lo_de_otro_es_historia_y_se_retira() {
+        for autoria in [
+            "INSERT INTO Detalle_Comanda (ID_Detalle, ID_Comanda, Nombre_Producto, Cantidad, Precio_Unitario, Anadida_Por) \
+             VALUES ('d1', 'c-ana', 'Caña', 1, 250, ?1);",
+            "UPDATE Comandas SET Abierta_Por = ?1 WHERE ID_Comanda = 'c-ana';",
+            "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) \
+             SELECT 't1', ID_Trabajador, '2026-01-01 10:00:00', 'FINALIZADA', '2026-01-01 12:00:00', ?1 FROM Trabajadores \
+             WHERE ID_Usuario = (SELECT ID_Usuario FROM Usuarios WHERE Email = 'ana@bar.test');",
+        ] {
+            let (db, repo, _dir) = abrir().await;
+            let ana = alta(&db, &repo, "ana@bar.test", ADMIN, "Activo").await;
+            let pepe = alta(&db, &repo, "pepe@bar.test", CAMARERO, "Activo").await;
+            // La comanda y la tarea son de Ana (su trabajador); Pepe no tiene nada propio.
+            sembrar(
+                &db,
+                "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado, ID_Trabajador) \
+                 VALUES ('c-ana', 'BARRA', '2026-01-01 10:00:00', 'Pagada', ?1);",
+                vec![Value::Text(ana.id_trabajador.clone())],
+            )
+            .await;
+            sembrar(&db, "INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('t1', 'Barrer', '2026-01-01 09:00:00');", vec![]).await;
+            sembrar(&db, autoria, vec![Value::Text(pepe.id_usuario.clone())]).await;
+
+            assert!(repo.eliminar_trabajador(&pepe.id_trabajador).await.unwrap(), "con {autoria}: se retira");
+            assert_eq!(
+                contar(&db, "SELECT COUNT(*) FROM Usuarios WHERE ID_Usuario = ?1 AND Archivado_En IS NOT NULL;", &pepe.id_usuario).await,
+                1,
+                "{autoria}"
+            );
+            // Y la autoría sigue apuntándole.
+            let sigue = contar(
+                &db,
+                "SELECT (SELECT COUNT(*) FROM Comandas WHERE Abierta_Por = ?1) \
+                      + (SELECT COUNT(*) FROM Detalle_Comanda WHERE Anadida_Por = ?1) \
+                      + (SELECT COUNT(*) FROM Tarea_Asignaciones WHERE Finalizada_Por = ?1);",
+                &pepe.id_usuario,
+            )
+            .await;
+            assert_eq!(sigue, 1, "{autoria}");
+        }
+    }
+
+    /// RI-28-AUD: las autorías de otro no le cuentan: sin nada suyo, se sigue borrando.
+    #[tokio::test]
+    async fn sin_autorias_ni_historia_se_sigue_borrando() {
+        let (db, repo, _dir) = abrir().await;
+        let ana = alta(&db, &repo, "ana@bar.test", ADMIN, "Activo").await;
+        let pepe = alta(&db, &repo, "pepe@bar.test", CAMARERO, "Activo").await;
+        // Autorías de Ana, no de Pepe: a Pepe no le cuentan.
+        sembrar(
+            &db,
+            "INSERT INTO Comandas (ID_Comanda, Canal, Fecha_Hora_Apertura, Estado, Abierta_Por) \
+             VALUES ('c-ana', 'BARRA', '2026-01-01 10:00:00', 'Pagada', ?1);",
+            vec![Value::Text(ana.id_usuario.clone())],
+        )
+        .await;
+        assert!(!repo.eliminar_trabajador(&pepe.id_trabajador).await.unwrap(), "no tenía historia: se borra");
+        assert_eq!(contar(&db, "SELECT COUNT(*) FROM Usuarios WHERE ID_Usuario = ?1;", &pepe.id_usuario).await, 0);
     }
 
     #[tokio::test]

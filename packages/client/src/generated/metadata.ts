@@ -101,6 +101,7 @@ export const nombresComandos = {
     "tareas_vaciar_papelera": "tareasVaciarPapelera",
     "tareas_get_mis_tareas": "tareasGetMisTareas",
     "tareas_marcar_tarea_finalizada": "tareasMarcarTareaFinalizada",
+    "tareas_finalizar_asignacion": "tareasFinalizarAsignacion",
     "trabajadores_get_roles": "trabajadoresGetRoles",
     "trabajadores_get_all": "trabajadoresGetAll",
     "trabajadores_get_detail": "trabajadoresGetDetail",
@@ -342,6 +343,7 @@ type Argumentos = {
     "tareas_vaciar_papelera": {  };
     "tareas_get_mis_tareas": { args: Parameters<Comandos["tareasGetMisTareas"]>[0] };
     "tareas_marcar_tarea_finalizada": { args: Parameters<Comandos["tareasMarcarTareaFinalizada"]>[0] };
+    "tareas_finalizar_asignacion": { input: Parameters<Comandos["tareasFinalizarAsignacion"]>[0] };
     "trabajadores_get_roles": {  };
     "trabajadores_get_all": {  };
     "trabajadores_get_detail": { args: Parameters<Comandos["trabajadoresGetDetail"]>[0] };

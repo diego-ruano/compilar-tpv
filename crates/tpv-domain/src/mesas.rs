@@ -53,6 +53,10 @@ pub struct AbrirComandaData {
     /// Trabajador/usuario que abre (se resuelve a ID_Trabajador en infraestructura).
     pub id_trabajador_o_usuario: Option<String>,
     pub id_reserva: Option<String>,
+    /// RI-28-AUD: el ID de USUARIO de quien abre (el de la sesión, que pone el comando), para
+    /// `Comandas.Abierta_Por`. Sólo se escribe al crearla; retomar una abierta no lo toca. En la
+    /// Handy no viaja: lo pone la nube desde la sesión personal.
+    pub abierta_por: Option<String>,
 }
 
 /// Datos de un cobro de detalles concretos de una comanda de mesa.

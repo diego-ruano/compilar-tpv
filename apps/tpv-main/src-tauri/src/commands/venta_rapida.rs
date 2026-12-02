@@ -99,10 +99,12 @@ pub async fn vr_create_comanda_barra(
     state: State<'_, AppState>,
     mut args: VrCreateComandaBarraInput,
 ) -> Result<String, AppErrorDto> {
-    // RI-28: responsable inicial, sin suplantar al trabajador desde la webview.
-    args.id_trabajador = state.exigir_permiso("servicio.vender").await?.id_trabajador;
+    // RI-28: responsable inicial, sin suplantar al trabajador desde la webview. RI-28-AUD: quien
+    // abre el ticket, el usuario de la sesión (`Abierta_Por`).
+    let sesion = state.exigir_permiso("servicio.vender").await?;
+    args.id_trabajador = sesion.id_trabajador.clone();
     let repo = state.venta_rapida_repo().await?;
-    Ok(uc::create_comanda_barra(repo.as_ref(), args).await?)
+    Ok(uc::create_comanda_barra(repo.as_ref(), &sesion.id_usuario, args).await?)
 }
 
 #[tauri::command]
@@ -111,9 +113,10 @@ pub async fn vr_add_linea_comanda(
     state: State<'_, AppState>,
     args: VrAddLineaComandaInput,
 ) -> Result<VrLineaAnadida, AppErrorDto> {
-    state.exigir_permiso("servicio.vender").await?;
+    // RI-28-AUD: quien la añade, el usuario de la sesión (`Anadida_Por`).
+    let sesion = state.exigir_permiso("servicio.vender").await?;
     let repo = state.venta_rapida_repo().await?;
-    Ok(uc::add_linea_comanda(repo.as_ref(), args).await?)
+    Ok(uc::add_linea_comanda(repo.as_ref(), &sesion.id_usuario, args).await?)
 }
 
 #[tauri::command]

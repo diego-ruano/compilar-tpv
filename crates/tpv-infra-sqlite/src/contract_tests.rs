@@ -224,6 +224,14 @@ fn opt_str(v: &Json) -> Option<String> {
     v.as_str().map(|s| s.to_string())
 }
 
+/// RI-28-AUD: quien finaliza una tarea, la sesión del caso (`id_usuario_actor`). Es obligatorio, igual
+/// que en el arnés del worker (`actorDeLaTarea` en `contract.test.ts`): si cada lado pusiera otro por
+/// defecto (aquí el usuario del asignado, allí `null`), un caso que no lo dijera escribiría
+/// `Finalizada_Por` distinto en cada lado (revisión 21 de Codex).
+fn actor_de_la_tarea(e: &Json) -> String {
+    opt_str(&e["id_usuario_actor"]).expect("un caso de tareas dice quién la finaliza (`id_usuario_actor`)")
+}
+
 /// `entrada` → `GastoData`: lo comparten el alta y la edición de gastos.
 fn gasto_del_caso(e: &Json) -> GastoData {
     GastoData {
@@ -317,6 +325,12 @@ casos_de_contrato! {
     tareas__restaurar,
     tareas__vaciar_papelera,
     tareas__marcar_finalizada,
+    // RI-28-AUD: finalizar una ya finalizada no cambia `Finalizada_Por` (9.9), y la de otro.
+    tareas__marcar_finalizada_ya_finalizada,
+    tareas__finalizar_asignacion,
+    tareas__finalizar_asignacion_ya_finalizada,
+    // RI-28-AUD (revisión): la de otro que ya no tiene asignada, not_found sin «a ti».
+    tareas__finalizar_asignacion_no_asignada,
     inventario__create_lote,
     inventario__create_lote_id_existente,
     inventario__create_categoria,
@@ -426,6 +440,10 @@ casos_de_contrato! {
     horarios__marcar_libre,
     trabajadores__eliminar_con_historia,
     trabajadores__eliminar_sin_historia,
+    // RI-28-AUD (9.13): una autoría en lo de otro es historia.
+    trabajadores__eliminar_con_linea_en_comanda_ajena,
+    trabajadores__eliminar_con_comanda_abierta_por,
+    trabajadores__eliminar_con_tarea_finalizada_de_otro,
     horarios__guardar_asignacion,
     horarios__delete_asignacion,
 }
@@ -546,11 +564,24 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
             let repo = SqliteTareasRepository::new(db.clone());
             repo.vaciar_papelera().await.expect("vaciar papelera");
         }
+        // RI-28-AUD: quien la finaliza llega del caso (`id_usuario_actor`) porque en el TPV llega de la
+        // sesión: el fixture hace de sesión. Sin él, el usuario del asignado. Una ya finalizada se
+        // describe con `"rechazo": "conflict"`.
         "tareas.marcar_finalizada" => {
             let repo = SqliteTareasRepository::new(db.clone());
-            repo.marcar_finalizada(&s(&e["id_tarea"]), &s(&e["id_trabajador"]))
-                .await
-                .expect("marcar finalizada");
+            let actor = actor_de_la_tarea(e);
+            como_espera_el_caso(
+                e,
+                repo.marcar_finalizada(&s(&e["id_tarea"]), &s(&e["id_trabajador"]), &actor).await,
+            );
+        }
+        "tareas.finalizar_asignacion" => {
+            let repo = SqliteTareasRepository::new(db.clone());
+            como_espera_el_caso(
+                e,
+                repo.finalizar_asignacion(&s(&e["id_tarea"]), &s(&e["id_trabajador"]), &actor_de_la_tarea(e))
+                    .await,
+            );
         }
         "inventario.create_lote" => {
             let repo = SqliteInventarioRepository::new(db.clone());
@@ -783,7 +814,8 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
         }
         "venta_rapida.create_comanda_barra" => {
             let repo = SqliteVentaRapidaRepository::new(db.clone());
-            repo.create_comanda_barra(None, false).await.expect("create comanda barra");
+            // RI-28-AUD: el autor llega del caso (`id_usuario_actor`), que hace de sesión.
+            repo.create_comanda_barra(None, false, opt_str(&e["id_usuario_actor"])).await.expect("create comanda barra");
         }
         "venta_rapida.add_linea" => {
             let repo = SqliteVentaRapidaRepository::new(db.clone());
@@ -791,6 +823,7 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
                 &s(&e["id_comanda"]),
                 &s(&e["id_producto"]),
                 e["cantidad"].as_f64().unwrap(),
+                opt_str(&e["id_usuario_actor"]),
             )
             .await
             .expect("add linea");
@@ -929,6 +962,7 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
                 id_mesa: s(&e["id_mesa"]),
                 id_trabajador_o_usuario: None,
                 id_reserva: None,
+                abierta_por: opt_str(&e["id_usuario_actor"]),
             })
             .await
             .expect("abrir comanda");
@@ -948,6 +982,7 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
                 id_mesa: s(&e["id_mesa"]),
                 id_trabajador_o_usuario: opt_str(&e["id_trabajador_o_usuario"]),
                 id_reserva: opt_str(&e["id_reserva"]),
+                abierta_por: opt_str(&e["id_usuario_actor"]),
             })
             .await
             .expect("abrir o retomar la mesa");
@@ -965,6 +1000,7 @@ async fn aplicar_comando(db: &Arc<Db>, caso: &Json) {
                 &s(&e["id_producto"]),
                 e["cantidad"].as_f64().unwrap(),
                 None,
+                opt_str(&e["id_usuario_actor"]),
             )
             .await
             .expect("add linea mesa");

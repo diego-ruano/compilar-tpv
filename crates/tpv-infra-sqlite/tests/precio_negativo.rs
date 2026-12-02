@@ -116,7 +116,7 @@ impl Base {
     /// Una línea por el camino de la Main (`snapshot_del_producto`). Devuelve su `ID_Detalle`.
     async fn linea(&self, id_producto: &str) -> (String, Dinero) {
         let filas = SqliteMesasRepository::new(self.db.clone())
-            .add_linea_comanda("cn", id_producto, 1.0, None)
+            .add_linea_comanda("cn", id_producto, 1.0, None, None)
             .await
             .unwrap();
         let l = filas.iter().rev().find(|l| l.id_producto == id_producto).unwrap();
@@ -258,7 +258,7 @@ async fn la_mesa_rechaza_el_total_negativo_igual_que_la_barra() {
     let b = Base::nueva().await;
     b.llega_por_la_replica("prod-neg", -5000).await;
     let vr = SqliteVentaRapidaRepository::new(b.db.clone());
-    let neg = vr.add_linea_comanda("cn", "prod-neg", 1.0).await.unwrap();
+    let neg = vr.add_linea_comanda("cn", "prod-neg", 1.0, None).await.unwrap();
 
     // En barra, la pantalla manda la suma de lo elegido y el caso de uso mira su signo.
     let barra = tpv_application::use_cases::venta_rapida::cobrar_fraccionado(

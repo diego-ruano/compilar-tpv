@@ -1,12 +1,14 @@
 {
   "Comandas": [
     {
+      "Abierta_Por": "user-1",
       "ID_Comanda": "comanda-1",
       "Total_Comanda": 600
     }
   ],
   "Detalle_Comanda": [
     {
+      "Anadida_Por": "user-2",
       "Cantidad": 2.0,
       "ID_Comanda": "comanda-1",
       "ID_Producto": "prod-1",

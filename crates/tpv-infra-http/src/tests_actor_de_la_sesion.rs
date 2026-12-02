@@ -195,9 +195,23 @@ async fn mis_tareas_y_finalizar_la_mia_no_dicen_que_trabajador_soy() {
 
     let r = lo_que_sale("[]", |c| async move { repo(c).get_mis_tareas(OTRA).await }).await;
     assert_eq!(r.sin_actor().linea, "GET /v1/tareas/mias HTTP/1.1");
-    let r = lo_que_sale("{}", |c| async move { repo(c).marcar_finalizada("t1", OTRA).await }).await;
+    let r = lo_que_sale("{}", |c| async move { repo(c).marcar_finalizada("t1", OTRA, OTRA).await }).await;
     assert_eq!(r.sin_actor().linea, "POST /v1/tareas/t1/finalizar HTTP/1.1");
     assert_eq!(r.json(), json!({}));
+}
+
+/// RI-28-AUD: finalizar la asignación de otro lleva en el cuerpo sólo al DESTINATARIO
+/// (`id_trabajador`, de quién es la asignación); quien la finaliza no viaja: la nube lo saca de la
+/// sesión personal, que sí va en la cabecera.
+#[tokio::test]
+async fn finalizar_la_de_otro_lleva_el_destinatario_y_no_quien_la_finaliza() {
+    const DESTINATARIO: &str = "trab-pedro";
+    let r = lo_que_sale("{}", |c| async move {
+        HttpTareasRepository::new(c).finalizar_asignacion("t1", DESTINATARIO, OTRA).await
+    })
+    .await;
+    assert_eq!(r.sin_actor_salvo(&["id_trabajador"]).linea, "POST /v1/tareas/t1/finalizar-asignacion HTTP/1.1");
+    assert_eq!(r.json(), json!({ "id_trabajador": DESTINATARIO }));
 }
 
 #[tokio::test]
@@ -207,6 +221,8 @@ async fn la_mesa_la_linea_y_la_cocina_no_llevan_quien_lo_hace() {
         id_mesa: "m1".into(),
         id_trabajador_o_usuario: Some(OTRA.into()),
         id_reserva: Some("r1".into()),
+        // RI-28-AUD: quien abre tampoco viaja.
+        abierta_por: Some(OTRA.into()),
     };
 
     let r = lo_que_sale("null", |c| async move { repo(c).abrir_comanda(abrir()).await }).await;
@@ -222,7 +238,7 @@ async fn la_mesa_la_linea_y_la_cocina_no_llevan_quien_lo_hace() {
     assert_eq!(r.sin_actor().linea, "PUT /v1/mesas/comandas/trabajador-if-null HTTP/1.1");
     assert_eq!(r.json(), json!({ "id_comanda": "c1" }));
     let r = lo_que_sale(r#"{"lineas":[]}"#, |c| async move {
-        repo(c).add_linea_comanda("c1", "p1", 2.0, Some(OTRA.into())).await
+        repo(c).add_linea_comanda("c1", "p1", 2.0, Some(OTRA.into()), Some(OTRA.into())).await
     })
     .await;
     assert_eq!(r.sin_actor().linea, "POST /v1/mesas/lineas HTTP/1.1");
@@ -238,11 +254,22 @@ async fn la_mesa_la_linea_y_la_cocina_no_llevan_quien_lo_hace() {
 #[tokio::test]
 async fn el_ticket_de_barra_no_lleva_el_trabajador() {
     let r = lo_que_sale(r#"{"id_comanda":"c1"}"#, |c| async move {
-        HttpVentaRapidaRepository::new(c).create_comanda_barra(Some(OTRA.into()), true).await
+        HttpVentaRapidaRepository::new(c).create_comanda_barra(Some(OTRA.into()), true, Some(OTRA.into())).await
     })
     .await;
     assert_eq!(r.sin_actor().linea, "POST /v1/venta-rapida/comandas/barra HTTP/1.1");
     assert_eq!(r.claves(), ["get_or_create", "id_comanda"]);
+}
+
+/// RI-28-AUD: la línea de barra tampoco lleva quien la añade (lo pone la nube desde la sesión).
+#[tokio::test]
+async fn la_linea_de_barra_no_lleva_quien_la_anade() {
+    let r = lo_que_sale(r#"{"id_detalle":"d1","precio_unitario":250}"#, |c| async move {
+        HttpVentaRapidaRepository::new(c).add_linea_comanda("c1", "p1", 1.0, Some(OTRA.into())).await
+    })
+    .await;
+    assert_eq!(r.sin_actor().linea, "POST /v1/venta-rapida/lineas HTTP/1.1");
+    assert_eq!(r.claves(), ["cantidad", "id_comanda", "id_detalle", "id_producto"]);
 }
 
 #[tokio::test]

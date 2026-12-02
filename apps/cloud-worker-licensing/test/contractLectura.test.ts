@@ -252,6 +252,8 @@ import casoTareaPorId from "../../../tests/contract/lecturas/casos/tareas/por_id
 import goldenTareaPorId from "../../../tests/contract/lecturas/golden/tareas/por_id.json";
 import casoTareaAsignados from "../../../tests/contract/lecturas/casos/tareas/asignados.json";
 import goldenTareaAsignados from "../../../tests/contract/lecturas/golden/tareas/asignados.json";
+import casoTareaAsignadosFinPor from "../../../tests/contract/lecturas/casos/tareas/asignados_finalizada_por.json";
+import goldenTareaAsignadosFinPor from "../../../tests/contract/lecturas/golden/tareas/asignados_finalizada_por.json";
 import casoPermisos from "../../../tests/contract/lecturas/casos/trabajadores/permisos_usuario.json";
 import goldenPermisos from "../../../tests/contract/lecturas/golden/trabajadores/permisos_usuario.json";
 import casoTrabRoles from "../../../tests/contract/lecturas/casos/trabajadores/roles.json";
@@ -438,6 +440,8 @@ const CASOS = [
 	{ nombre: "tareas_papelera", caso: casoTareaPapelera, golden: goldenTareaPapelera },
 	{ nombre: "tareas_por_id", caso: casoTareaPorId, golden: goldenTareaPorId },
 	{ nombre: "tareas_asignados", caso: casoTareaAsignados, golden: goldenTareaAsignados },
+	// RI-28-AUD: quien la finalizó, sólo si no fue el propio asignado.
+	{ nombre: "tareas_asignados_finalizada_por", caso: casoTareaAsignadosFinPor, golden: goldenTareaAsignadosFinPor },
 	{ nombre: "trabajadores_permisos", caso:casoPermisos, golden:goldenPermisos },
 	{ nombre: "trabajadores_roles", caso: casoTrabRoles, golden: goldenTrabRoles },
 	{ nombre: "trabajadores_todos", caso: casoTrabTodos, golden: goldenTrabTodos },

@@ -72,6 +72,11 @@ pub struct TareaAsignadoRow {
     pub estado: String,
     #[serde(rename = "Finalizada_At")]
     pub finalizada_at: Option<String>,
+    /// RI-28-AUD: el nombre (Nombre y Apellido, como el resto de la fila) de quien la marcó
+    /// finalizada, sólo cuando no fue el propio asignado (la finalizó quien gestiona las tareas).
+    /// Si la finalizó él, o nadie, `null`.
+    #[serde(rename = "Finalizada_Por_Nombre")]
+    pub finalizada_por_nombre: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -126,6 +131,14 @@ pub struct SetAsignacionesTareaInput {
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct FinalizarTareaInput {
+    pub id_tarea: String,
+    pub id_trabajador: String,
+}
+
+/// RI-28-AUD: quien gestiona las tareas marca finalizada la asignación de otro. `id_trabajador` es
+/// el DESTINATARIO (de quién es la asignación), no quien la finaliza: ése sale de la sesión.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct FinalizarAsignacionInput {
     pub id_tarea: String,
     pub id_trabajador: String,
 }

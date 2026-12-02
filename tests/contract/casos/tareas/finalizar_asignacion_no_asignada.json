@@ -1,0 +1,23 @@
+{
+  "descripcion": "RI-28-AUD: la encargada intenta finalizar la asignación de trab-1 a una tarea que sólo tiene trab-2 (se la quitaron mientras miraba). Se rechaza (en la Main, not_found «Esa tarea ya no está asignada a ese trabajador. Actualiza la lista.»; en el worker, la guarda asignacion_no_existe) y no se escribe nada: la de trab-2 sigue pendiente y sin firmar.",
+  "comando": "tareas.finalizar_asignacion",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-1', 'rol-1', 'u1@x.com', 'h', 'Uno');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-2', 'rol-1', 'u2@x.com', 'h', 'Dos');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre) VALUES ('user-enc', 'rol-1', 'enc@x.com', 'h', 'Encargada');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-1', 'user-1');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-2', 'user-2');",
+    "INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-1', 'T', '2026-01-01 00:00:00');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado) VALUES ('tarea-1', 'trab-2', '2026-01-01 00:00:00', 'PENDIENTE');"
+  ],
+  "entrada": {
+    "id_tarea": "tarea-1",
+    "id_trabajador": "trab-1",
+    "id_usuario_actor": "user-enc",
+    "rechazo": "not_found"
+  },
+  "snapshot": {
+    "Tarea_Asignaciones": "SELECT ID_Tarea, ID_Trabajador, Estado, Finalizada_At, Finalizada_Por FROM Tarea_Asignaciones"
+  }
+}

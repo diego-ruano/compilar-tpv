@@ -26,18 +26,24 @@ pub trait VentaRapidaRepository: Send + Sync {
     ) -> AppResult<Vec<VerTicketsDetalleRow>>;
 
     /* Escrituras (Local-First, sin outbox) */
-    /// Crea (o reutiliza si `get_or_create`) la comanda de barra. Devuelve su id.
+    /// Crea (o reutiliza si `get_or_create`) la comanda de barra. Devuelve su id. `abierta_por`:
+    /// RI-28-AUD, el ID de usuario de la sesión, para `Comandas.Abierta_Por` si se crea (en la Handy
+    /// no viaja: lo pone la nube desde la sesión personal).
     async fn create_comanda_barra(
         &self,
         id_trabajador: Option<String>,
         get_or_create: bool,
+        abierta_por: Option<String>,
     ) -> AppResult<String>;
-    /// Añade una línea al precio del catálogo (RI-27). Devuelve su id y ese precio.
+    /// Añade una línea al precio del catálogo (RI-27). Devuelve su id y ese precio. `anadida_por`:
+    /// RI-28-AUD, el ID de usuario de la sesión, para `Detalle_Comanda.Anadida_Por` (en la Handy no
+    /// viaja).
     async fn add_linea_comanda(
         &self,
         id_comanda: &str,
         id_producto: &str,
         cantidad: f64,
+        anadida_por: Option<String>,
     ) -> AppResult<VrLineaAnadida>;
     /// Elimina la última línea no pagada de ese producto en la comanda.
     async fn remove_last_unpaid_linea(

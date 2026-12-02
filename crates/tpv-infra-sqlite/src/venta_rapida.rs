@@ -764,6 +764,7 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
         &self,
         id_trabajador: Option<String>,
         get_or_create: bool,
+        abierta_por: Option<String>,
     ) -> AppResult<String> {
         let g = self.db.write().await;
         let db = &g;
@@ -783,19 +784,21 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
             // (existía solo para esquivar el índice único que compartían todas por la mesa BARRA).
             // AUD-16: alta pura, como la del worker (`createComandaBarra`), donde el id lo elige el
             // dispositivo y uno que ya existe no puede reabrir una comanda cobrada. Aquí el id es
-            // siempre nuevo.
+            // siempre nuevo. RI-28-AUD: `Abierta_Por`, el usuario de la sesión, sólo en el alta.
             db.execute(
                 r#"
                 INSERT INTO Comandas (
-                  ID_Comanda, Fecha_Hora_Apertura, Estado, Total_Comanda, ID_Trabajador, ID_Mesa, Canal
+                  ID_Comanda, Fecha_Hora_Apertura, Estado, Total_Comanda, ID_Trabajador, ID_Mesa, Canal,
+                  Abierta_Por
                 )
-                VALUES (?1, datetime('now','localtime'), 'Abierta', 0, ?2, NULL, ?3)
+                VALUES (?1, datetime('now','localtime'), 'Abierta', 0, ?2, NULL, ?3, ?4)
                 ON CONFLICT(ID_Comanda) DO NOTHING;
                 "#,
                 vec![
                     Value::Text(id_comanda_final.clone()),
                     id_trabajador_real.map(Value::Text).unwrap_or(Value::Null),
                     Value::Text(CANAL_BARRA.to_string()),
+                    abierta_por.map(Value::Text).unwrap_or(Value::Null),
                 ],
             )
             .await
@@ -812,6 +815,7 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
         id_comanda: &str,
         id_producto: &str,
         cantidad: f64,
+        anadida_por: Option<String>,
     ) -> AppResult<VrLineaAnadida> {
         let g = self.db.write().await;
         let db = &g;
@@ -833,13 +837,14 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
             crate::mesas::exigir_comanda_abierta(db, id_comanda).await?;
             // AUD-16: alta pura, como la del worker (`addLinea`), donde un id que ya existe no
             // puede mover ni reescribir una línea cobrada. Aquí el id es siempre nuevo.
+            // RI-28-AUD: `Anadida_Por`, el usuario de la sesión, sólo en el alta.
             db.execute(
                 r#"
                 INSERT INTO Detalle_Comanda
                   (ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario,
-                   Notas, Estado_Cocina, IVA_Percent)
+                   Notas, Estado_Cocina, IVA_Percent, Anadida_Por)
                 VALUES
-                  (?1, ?2, ?3, ?4, ?5, ?6, NULL, 'PENDIENTE', ?7)
+                  (?1, ?2, ?3, ?4, ?5, ?6, NULL, 'PENDIENTE', ?7, ?8)
                 ON CONFLICT(ID_Detalle) DO NOTHING;
                 "#,
                 vec![
@@ -850,6 +855,7 @@ impl VentaRapidaRepository for SqliteVentaRapidaRepository {
                     Value::Real(cantidad),
                     dinero_val(producto.precio),
                     producto.iva,
+                    anadida_por.map(Value::Text).unwrap_or(Value::Null),
                 ],
             )
             .await

@@ -228,20 +228,25 @@ async fn comanda_abierta_de<C: Reader>(db: &C, bare_id_mesa: &str) -> AppResult<
 /// mesa, no se inserta una duplicada. El índice único parcial idx_comandas_una_abierta_por_mesa lo
 /// garantiza además a nivel de esquema. MESA-10: sin autoenlace de reserva; si no viene una
 /// explícita, `ID_Reserva` queda NULL.
+///
+/// RI-28-AUD: `abierta_por` (el ID de usuario de la sesión) va a `Abierta_Por`, sólo aquí, en el
+/// alta: retomar una comanda abierta no lo cambia.
 async fn insertar_comanda<W: Writer>(
     db: &W,
     bare_id_mesa: &str,
     id_trab_o_usuario: Option<String>,
     id_reserva: Option<String>,
+    abierta_por: Option<String>,
 ) -> AppResult<()> {
     let id_trabajador = resolve_trabajador_id_input(db, id_trab_o_usuario).await?;
     let id_reserva = id_reserva.filter(|s| !s.trim().is_empty());
     db.execute(
         r#"
         INSERT INTO Comandas (
-          ID_Comanda, ID_Mesa, ID_Trabajador, ID_Reserva, Fecha_Hora_Apertura, Total_Comanda, Estado
+          ID_Comanda, ID_Mesa, ID_Trabajador, ID_Reserva, Fecha_Hora_Apertura, Total_Comanda, Estado,
+          Abierta_Por
         )
-        SELECT ?1, ?2, ?3, ?4, datetime('now','localtime'), 0, 'Abierta'
+        SELECT ?1, ?2, ?3, ?4, datetime('now','localtime'), 0, 'Abierta', ?5
         WHERE NOT EXISTS (
           SELECT 1 FROM Comandas WHERE ID_Mesa = ?2 AND Estado = 'Abierta'
         );
@@ -251,6 +256,7 @@ async fn insertar_comanda<W: Writer>(
             Value::Text(bare_id_mesa.to_string()),
             id_trabajador.map(Value::Text).unwrap_or(Value::Null),
             id_reserva.map(Value::Text).unwrap_or(Value::Null),
+            abierta_por.map(Value::Text).unwrap_or(Value::Null),
         ],
     )
     .await
@@ -902,7 +908,7 @@ impl MesasRepository for SqliteMesasRepository {
         if let Some(existing) = comanda_abierta_de(db, &bare_id_mesa).await? {
             return read_comanda_by_id(db, &existing).await;
         }
-        insertar_comanda(db, &bare_id_mesa, data.id_trabajador_o_usuario, data.id_reserva).await?;
+        insertar_comanda(db, &bare_id_mesa, data.id_trabajador_o_usuario, data.id_reserva, data.abierta_por).await?;
 
         // Devolvemos la comanda abierta de la mesa: la recién creada o, si hubo carrera, la
         // que ya existía.
@@ -930,8 +936,14 @@ impl MesasRepository for SqliteMesasRepository {
                     Some(id)
                 }
                 None => {
-                    insertar_comanda(db, &bare_id_mesa, data.id_trabajador_o_usuario, data.id_reserva)
-                        .await?;
+                    insertar_comanda(
+                        db,
+                        &bare_id_mesa,
+                        data.id_trabajador_o_usuario,
+                        data.id_reserva,
+                        data.abierta_por,
+                    )
+                    .await?;
                     comanda_abierta_de(db, &bare_id_mesa).await?
                 }
             };
@@ -1015,6 +1027,7 @@ impl MesasRepository for SqliteMesasRepository {
         id_producto: &str,
         cantidad: f64,
         id_trab_o_usuario: Option<String>,
+        anadida_por: Option<String>,
     ) -> AppResult<Vec<MesaLineaComandaRow>> {
         {
         let g = self.db.write().await;
@@ -1060,13 +1073,14 @@ impl MesasRepository for SqliteMesasRepository {
 
             let producto = snapshot_del_producto(db, id_producto).await?;
 
+            // RI-28-AUD: `Anadida_Por`, el usuario de la sesión, sólo en el alta de la línea.
             db.execute(
                 r#"
                 INSERT INTO Detalle_Comanda (
                   ID_Detalle, ID_Comanda, ID_Producto, Nombre_Producto, Cantidad, Precio_Unitario,
-                  Estado_Cocina, IVA_Percent
+                  Estado_Cocina, IVA_Percent, Anadida_Por
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);
                 "#,
                 vec![
                     Value::Text(new_id()),
@@ -1077,6 +1091,7 @@ impl MesasRepository for SqliteMesasRepository {
                     dinero_val(producto.precio),
                     estado_cocina,
                     producto.iva,
+                    anadida_por.map(Value::Text).unwrap_or(Value::Null),
                 ],
             )
             .await
@@ -2024,7 +2039,7 @@ mod tests_comanda_cobrada {
         let (db, _dir) = db_sembrada().await;
         let repo = SqliteMesasRepository::new(db.clone());
 
-        let e = repo.add_linea_comanda("mesa_cobrada", "cafe", 1.0, None).await.unwrap_err();
+        let e = repo.add_linea_comanda("mesa_cobrada", "cafe", 1.0, None, None).await.unwrap_err();
         assert!(es_la_comanda_cobrada(&e), "{e:?}");
         assert_eq!(lineas_de(&db, "mesa_cobrada").await, 0);
     }
@@ -2036,7 +2051,7 @@ mod tests_comanda_cobrada {
         let (db, _dir) = db_sembrada().await;
         let repo = SqliteMesasRepository::new(db.clone());
 
-        let e = repo.add_linea_comanda("no-existe", "cafe", 1.0, None).await.unwrap_err();
+        let e = repo.add_linea_comanda("no-existe", "cafe", 1.0, None, None).await.unwrap_err();
         assert!(es_la_comanda_cobrada(&e), "{e:?}");
         assert_eq!(lineas_de(&db, "no-existe").await, 0);
     }
@@ -2046,7 +2061,7 @@ mod tests_comanda_cobrada {
         let (db, _dir) = db_sembrada().await;
         let repo = SqliteMesasRepository::new(db.clone());
 
-        repo.add_linea_comanda("mesa_abierta", "cafe", 1.0, None).await.unwrap();
+        repo.add_linea_comanda("mesa_abierta", "cafe", 1.0, None, None).await.unwrap();
         assert_eq!(lineas_de(&db, "mesa_abierta").await, 1);
     }
 
@@ -2055,7 +2070,7 @@ mod tests_comanda_cobrada {
         let (db, _dir) = db_sembrada().await;
         let repo = SqliteVentaRapidaRepository::new(db.clone());
 
-        let e = repo.add_linea_comanda("barra_cobrada", "cafe", 1.0).await.unwrap_err();
+        let e = repo.add_linea_comanda("barra_cobrada", "cafe", 1.0, None).await.unwrap_err();
         assert!(es_la_comanda_cobrada(&e), "{e:?}");
         assert_eq!(lineas_de(&db, "barra_cobrada").await, 0);
     }
@@ -2372,7 +2387,7 @@ mod tests_abrir_o_retomar {
     }
 
     fn abrir(mesa: &str, quien: &str) -> AbrirComandaData {
-        AbrirComandaData { id_mesa: mesa.into(), id_trabajador_o_usuario: Some(quien.into()), id_reserva: None }
+        AbrirComandaData { id_mesa: mesa.into(), id_trabajador_o_usuario: Some(quien.into()), id_reserva: None, abierta_por: None }
     }
 
     #[tokio::test]
@@ -2397,7 +2412,7 @@ mod tests_abrir_o_retomar {
         let repo = SqliteMesasRepository::new(db.clone());
         // Abierta desde otro sitio sin trabajador (una Handy sin sesión de trabajador).
         let abierta = repo
-            .abrir_comanda(AbrirComandaData { id_mesa: "m2".into(), id_trabajador_o_usuario: None, id_reserva: None })
+            .abrir_comanda(AbrirComandaData { id_mesa: "m2".into(), id_trabajador_o_usuario: None, id_reserva: None, abierta_por: None })
             .await
             .unwrap()
             .unwrap();
@@ -2408,7 +2423,7 @@ mod tests_abrir_o_retomar {
         assert_eq!(en_el_outbox(&db).await, antes + 1);
 
         // Con una línea ya no se le cambia nada, y tampoco se escribe.
-        repo.add_linea_comanda(&abierta.id_comanda, "cana", 1.0, None).await.unwrap();
+        repo.add_linea_comanda(&abierta.id_comanda, "cana", 1.0, None, None).await.unwrap();
         db.write()
             .await
             .raw()
@@ -2432,5 +2447,68 @@ mod tests_abrir_o_retomar {
         assert!(!repo.comanda_set_trabajador_if_null(&c.id_comanda, Some("u2".into())).await.unwrap());
         assert_eq!(en_el_outbox(&db).await, antes, "un UPDATE que no cambia nada también se replicaría");
         assert_eq!(read_comanda_by_id(&db.read().await, &c.id_comanda).await.unwrap().unwrap().id_trabajador.as_deref(), Some("t1"));
+    }
+
+    async fn texto(db: &Arc<Db>, sql: &str, id: &str) -> Option<String> {
+        crate::consultas::select_one_string(&db.read().await, sql, vec![Value::Text(id.to_string())]).await.unwrap()
+    }
+
+    /// RI-28-AUD: quien abre la comanda queda en `Abierta_Por` al crearla y no cambia al retomarla
+    /// otro (ni al abrirla otra vez, que devuelve la misma); cada línea, con quien la añadió.
+    #[tokio::test]
+    async fn la_comanda_y_cada_linea_quedan_con_quien_las_hizo() {
+        let db = base().await;
+        let repo = SqliteMesasRepository::new(db.clone());
+        let abrir_como = |mesa: &str, usuario: &str| AbrirComandaData {
+            id_mesa: mesa.into(),
+            id_trabajador_o_usuario: Some(usuario.into()),
+            id_reserva: None,
+            abierta_por: Some(usuario.into()),
+        };
+        let c = repo.abrir_o_retomar_comanda(abrir_como("m1", "u1")).await.unwrap().unwrap().comanda;
+        let abierta_por = "SELECT Abierta_Por FROM Comandas WHERE ID_Comanda = ?1;";
+        assert_eq!(texto(&db, abierta_por, &c.id_comanda).await.as_deref(), Some("u1"));
+
+        // Luis la retoma y la «abre» otra vez: sigue siendo de quien la abrió.
+        repo.abrir_o_retomar_comanda(abrir_como("m1", "u2")).await.unwrap();
+        repo.abrir_comanda(abrir_como("m1", "u2")).await.unwrap();
+        assert_eq!(texto(&db, abierta_por, &c.id_comanda).await.as_deref(), Some("u1"));
+
+        // Una línea de cada uno.
+        repo.add_linea_comanda(&c.id_comanda, "cana", 1.0, Some("u1".into()), Some("u1".into())).await.unwrap();
+        repo.add_linea_comanda(&c.id_comanda, "cana", 1.0, Some("u2".into()), Some("u2".into())).await.unwrap();
+        let autores = texto(
+            &db,
+            "SELECT group_concat(Anadida_Por, ',') FROM (SELECT Anadida_Por FROM Detalle_Comanda WHERE ID_Comanda = ?1 ORDER BY ID_Detalle);",
+            &c.id_comanda,
+        )
+        .await;
+        assert_eq!(autores.as_deref(), Some("u1,u2"));
+
+        // `abrir_comanda` de una mesa libre también.
+        let c2 = repo.abrir_comanda(abrir_como("m2", "u2")).await.unwrap().unwrap();
+        assert_eq!(texto(&db, abierta_por, &c2.id_comanda).await.as_deref(), Some("u2"));
+    }
+
+    /// RI-28-AUD: en venta rápida, el ticket con quien lo abrió y la línea con quien la añadió; con
+    /// `get_or_create` y un ticket abierto se devuelve ése, sin tocar su autor.
+    #[tokio::test]
+    async fn el_ticket_de_barra_y_su_linea_quedan_con_quien_los_hizo() {
+        use crate::venta_rapida::SqliteVentaRapidaRepository;
+        use tpv_application::ports::venta_rapida::VentaRapidaRepository;
+
+        let db = base().await;
+        let vr = SqliteVentaRapidaRepository::new(db.clone());
+        let id = vr.create_comanda_barra(Some("u1".into()), false, Some("u1".into())).await.unwrap();
+        assert_eq!(texto(&db, "SELECT Abierta_Por FROM Comandas WHERE ID_Comanda = ?1;", &id).await.as_deref(), Some("u1"));
+        let mismo = vr.create_comanda_barra(Some("u2".into()), true, Some("u2".into())).await.unwrap();
+        assert_eq!(mismo, id);
+        assert_eq!(texto(&db, "SELECT Abierta_Por FROM Comandas WHERE ID_Comanda = ?1;", &id).await.as_deref(), Some("u1"));
+
+        let linea = vr.add_linea_comanda(&id, "cana", 1.0, Some("u2".into())).await.unwrap();
+        assert_eq!(
+            texto(&db, "SELECT Anadida_Por FROM Detalle_Comanda WHERE ID_Detalle = ?1;", &linea.id_detalle).await.as_deref(),
+            Some("u2")
+        );
     }
 }

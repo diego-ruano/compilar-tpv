@@ -71,10 +71,11 @@ pub async fn abrir_comanda(
 ) -> Result<Option<ComandaRow>, AppErrorDto> {
     // RI-28: la atribución procede de la sesión del backend.
     let sesion = state.exigir_permiso("servicio.vender").await?;
-    args.id_usuario = Some(sesion.id_usuario);
+    args.id_usuario = Some(sesion.id_usuario.clone());
     args.id_trabajador = sesion.id_trabajador;
     let repo = state.mesas_repo().await?;
-    Ok(uc::abrir_comanda(repo.as_ref(), args).await?)
+    // RI-28-AUD: quien la abre, el usuario de la sesión (`Abierta_Por`).
+    Ok(uc::abrir_comanda(repo.as_ref(), &sesion.id_usuario, args).await?)
 }
 
 /// Abrir o retomar la mesa: su comanda abierta (creada si no hay ninguna, con el trabajador de la
@@ -88,10 +89,11 @@ pub async fn mesas_abrir_o_retomar(
 ) -> Result<ComandaConLineasOut, AppErrorDto> {
     // RI-28: la atribución procede de la sesión del backend.
     let sesion = state.exigir_permiso("servicio.vender").await?;
-    args.id_usuario = Some(sesion.id_usuario);
+    args.id_usuario = Some(sesion.id_usuario.clone());
     args.id_trabajador = sesion.id_trabajador;
     let repo = state.mesas_repo().await?;
-    Ok(uc::abrir_o_retomar(repo.as_ref(), args).await?)
+    // RI-28-AUD: quien la abre si se crea, el usuario de la sesión (`Abierta_Por`).
+    Ok(uc::abrir_o_retomar(repo.as_ref(), &sesion.id_usuario, args).await?)
 }
 
 #[tauri::command]
@@ -139,10 +141,11 @@ pub async fn add_linea_comanda(
 ) -> Result<Vec<MesaLineaComandaRow>, AppErrorDto> {
     // RI-28: la atribución procede de la sesión del backend.
     let sesion = state.exigir_permiso("servicio.vender").await?;
-    args.id_usuario = Some(sesion.id_usuario);
+    args.id_usuario = Some(sesion.id_usuario.clone());
     args.id_trabajador = sesion.id_trabajador;
     let repo = state.mesas_repo().await?;
-    Ok(uc::add_linea_comanda(repo.as_ref(), args).await?)
+    // RI-28-AUD: quien la añade, el usuario de la sesión (`Anadida_Por`).
+    Ok(uc::add_linea_comanda(repo.as_ref(), &sesion.id_usuario, args).await?)
 }
 
 /* ===== BARRA ===== */

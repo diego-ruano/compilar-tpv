@@ -1,6 +1,7 @@
 {
   "Comandas": [
     {
+      "Abierta_Por": null,
       "Estado": "Pagada",
       "ID_Mesa": "mesa-1",
       "ID_Reserva": null,
@@ -8,6 +9,7 @@
       "Total_Comanda": 0
     },
     {
+      "Abierta_Por": "user-2",
       "Estado": "Abierta",
       "ID_Mesa": "mesa-1",
       "ID_Reserva": "res-1",

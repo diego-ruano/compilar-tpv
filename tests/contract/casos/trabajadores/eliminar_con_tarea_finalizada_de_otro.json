@@ -1,0 +1,21 @@
+{
+  "descripcion": "RI-28-AUD: eliminar a la encargada, cuya única historia es haber finalizado la tarea de Pedro (Tarea_Asignaciones.Finalizada_Por). Se retira, no se borra, y la asignación de Pedro sigue apuntándole.",
+  "comando": "trabajadores.eliminar",
+  "seed": [
+    "INSERT INTO Roles (ID_Rol, Nombre_Rol) VALUES ('rol-1', 'RolContrato');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-enc', 'rol-1', 'enc@x.com', 'h', 'Encargada', 'Activo');",
+    "INSERT INTO Usuarios (ID_Usuario, ID_Rol, Email, Password_Hash, Nombre, Estado) VALUES ('user-pedro', 'rol-1', 'pedro@x.com', 'h', 'Pedro', 'Activo');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-enc', 'user-enc');",
+    "INSERT INTO Trabajadores (ID_Trabajador, ID_Usuario) VALUES ('trab-pedro', 'user-pedro');",
+    "INSERT INTO Tareas (ID_Tarea, Titulo, Fecha_Creacion) VALUES ('tarea-1', 'T', '2000-01-01 00:00:00');",
+    "INSERT INTO Tarea_Asignaciones (ID_Tarea, ID_Trabajador, Asignada_At, Estado, Finalizada_At, Finalizada_Por) VALUES ('tarea-1', 'trab-pedro', '2000-01-01 00:00:00', 'FINALIZADA', '2000-01-02 10:00:00', 'user-enc');"
+  ],
+  "entrada": {
+    "id_trabajador": "trab-enc"
+  },
+  "snapshot": {
+    "Usuarios": "SELECT ID_Usuario, Estado, CASE WHEN Archivado_En IS NOT NULL THEN 1 ELSE 0 END AS Retirado FROM Usuarios",
+    "Trabajadores": "SELECT ID_Trabajador, ID_Usuario FROM Trabajadores",
+    "Tarea_Asignaciones": "SELECT ID_Tarea, ID_Trabajador, Estado, Finalizada_Por FROM Tarea_Asignaciones"
+  }
+}
